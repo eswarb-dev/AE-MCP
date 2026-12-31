@@ -12,6 +12,12 @@ pub enum Operation {
     GetApplicationInfo,
     GetProjectInfo,
     ListCompositions,
+    GetCompositionInfo,
+    ListLayers,
+    GetLayerInfo,
+    GetLayerTransform,
+    ListProjectItems,
+    GetSelection,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +49,128 @@ pub struct ResponseEnvelope {
     pub outcome: Outcome,
     pub data: Option<serde_json::Value>,
     pub error_code: Option<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PageInput {
+    pub page: u32,
+    pub page_size: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CompositionInput {
+    pub composition_id: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LayerInput {
+    pub composition_id: u64,
+    pub layer_id: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CompositionPageInput {
+    pub composition_id: u64,
+    pub page: u32,
+    pub page_size: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CompositionDetail {
+    pub found: bool,
+    pub error_code: Option<String>,
+    pub detail: String,
+    pub id: Option<u64>,
+    pub name: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub frame_rate: Option<f64>,
+    pub duration_seconds: Option<f64>,
+    pub layer_count: Option<u32>,
+    pub current_time_seconds: Option<f64>,
+    pub work_area_start_seconds: Option<f64>,
+    pub work_area_duration_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LayerSummary {
+    pub id: u64,
+    pub index: u32,
+    pub name: String,
+    pub source_type: String,
+    pub source_name: Option<String>,
+    pub in_point_seconds: f64,
+    pub out_point_seconds: f64,
+    pub enabled: bool,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LayerPage {
+    pub composition_id: u64,
+    pub page: u32,
+    pub page_size: u32,
+    pub total: u32,
+    pub layers: Vec<LayerSummary>,
+    pub detail: String,
+    pub error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LayerDetail {
+    pub found: bool,
+    pub error_code: Option<String>,
+    pub detail: String,
+    pub layer: Option<LayerSummary>,
+    pub source_metadata: serde_json::Value,
+    pub flags: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TransformValue {
+    pub supported: bool,
+    pub value: Option<serde_json::Value>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LayerTransform {
+    pub found: bool,
+    pub error_code: Option<String>,
+    pub detail: String,
+    pub layer_id: Option<u64>,
+    pub position: TransformValue,
+    pub scale: TransformValue,
+    pub rotation: TransformValue,
+    pub opacity: TransformValue,
+    pub anchor_point: TransformValue,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectItemSummary {
+    pub id: u64,
+    pub name: String,
+    pub item_type: String,
+    pub parent_folder_id: Option<u64>,
+    pub index: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectItemPage {
+    pub page: u32,
+    pub page_size: u32,
+    pub total: u32,
+    pub items: Vec<ProjectItemSummary>,
+    pub detail: String,
+    pub error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SelectionInfo {
+    pub active_composition_id: Option<u64>,
+    pub selected_layers: Vec<LayerSummary>,
+    pub selected_project_items: Vec<ProjectItemSummary>,
     pub detail: String,
 }
 

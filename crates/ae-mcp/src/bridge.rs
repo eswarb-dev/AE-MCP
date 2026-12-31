@@ -1,9 +1,11 @@
 use crate::{
     host,
     protocol::{
-        ApplicationInfo, CompositionList, ConnectionStatus, Heartbeat, MAX_COMPOSITIONS,
-        MAX_ENVELOPE_BYTES, Operation, Outcome, PROTOCOL_VERSION, ProjectInfo, RequestEnvelope,
-        ResponseEnvelope,
+        ApplicationInfo, CompositionDetail, CompositionInput, CompositionList,
+        CompositionPageInput, ConnectionStatus, Heartbeat, LayerDetail, LayerInput, LayerPage,
+        LayerTransform, MAX_COMPOSITIONS, MAX_ENVELOPE_BYTES, Operation, Outcome, PROTOCOL_VERSION,
+        PageInput, ProjectInfo, ProjectItemPage, RequestEnvelope, ResponseEnvelope, SelectionInfo,
+        TransformValue,
     },
 };
 use anyhow::Result;
@@ -74,6 +76,17 @@ impl FileBridge {
         request_id: Uuid,
         deadline: Duration,
     ) -> ResponseEnvelope {
+        self.submit_payload(operation, request_id, serde_json::json!({}), deadline)
+            .await
+    }
+
+    pub async fn submit_payload(
+        &self,
+        operation: Operation,
+        request_id: Uuid,
+        payload: serde_json::Value,
+        deadline: Duration,
+    ) -> ResponseEnvelope {
         if let Some(cached) = self.retained.lock().await.get(&request_id).cloned() {
             return cached;
         }
@@ -103,7 +116,7 @@ impl FileBridge {
             request_id,
             runtime_generation: Some(heartbeat.runtime_generation.clone()),
             operation,
-            payload: serde_json::json!({}),
+            payload,
             deadline_unix_ms: now_ms() + deadline.as_millis() as u64,
         };
         if let Err(err) = atomic_write(&self.request_path(request_id), &envelope).await {
@@ -262,6 +275,182 @@ impl FileBridge {
             },
         }
     }
+
+    pub async fn composition_info(&self, input: CompositionInput) -> CompositionDetail {
+        let empty = CompositionDetail {
+            found: false,
+            error_code: Some("bridge_unavailable".into()),
+            detail: "No fresh heartbeat is available.".into(),
+            id: None,
+            name: None,
+            width: None,
+            height: None,
+            frame_rate: None,
+            duration_seconds: None,
+            layer_count: None,
+            current_time_seconds: None,
+            work_area_start_seconds: None,
+            work_area_duration_seconds: None,
+        };
+        if self.fresh_heartbeat().await.is_none() {
+            return empty;
+        }
+        match self
+            .submit_payload(
+                Operation::GetCompositionInfo,
+                Uuid::new_v4(),
+                serde_json::json!({"composition_id":input.composition_id}),
+                REQUEST_TIMEOUT,
+            )
+            .await
+        {
+            r if matches!(r.outcome, Outcome::Completed) => r
+                .data
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or(CompositionDetail {
+                    error_code: Some("invalid_response".into()),
+                    detail: "Bridge returned an invalid composition response.".into(),
+                    ..empty
+                }),
+            r => CompositionDetail {
+                error_code: r.error_code,
+                detail: r.detail,
+                ..empty
+            },
+        }
+    }
+
+    pub async fn list_layers(&self, input: CompositionPageInput) -> LayerPage {
+        let mut empty = LayerPage {
+            composition_id: input.composition_id,
+            page: input.page,
+            page_size: input.page_size,
+            total: 0,
+            layers: vec![],
+            detail: "No fresh heartbeat is available.".into(),
+            error_code: Some("bridge_unavailable".into()),
+        };
+        if !valid_page(input.page_size) {
+            empty.error_code = Some("invalid_page".into());
+            empty.detail = "page_size must be between 1 and 50.".into();
+            return empty;
+        }
+        if self.fresh_heartbeat().await.is_none() {
+            return empty;
+        }
+        match self.submit_payload(Operation::ListLayers,Uuid::new_v4(),serde_json::json!({"composition_id":input.composition_id,"page":input.page,"page_size":input.page_size}),REQUEST_TIMEOUT).await { r if matches!(r.outcome,Outcome::Completed)=>r.data.and_then(|v|serde_json::from_value(v).ok()).unwrap_or_else(||{empty.error_code=Some("invalid_response".into());empty}), r=>{empty.error_code=r.error_code;empty.detail=r.detail;empty} }
+    }
+
+    pub async fn layer_info(&self, input: LayerInput) -> LayerDetail {
+        let empty = LayerDetail {
+            found: false,
+            error_code: Some("bridge_unavailable".into()),
+            detail: "No fresh heartbeat is available.".into(),
+            layer: None,
+            source_metadata: serde_json::json!({}),
+            flags: serde_json::json!({}),
+        };
+        if self.fresh_heartbeat().await.is_none() {
+            return empty;
+        }
+        match self.submit_payload(Operation::GetLayerInfo,Uuid::new_v4(),serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id}),REQUEST_TIMEOUT).await {r if matches!(r.outcome,Outcome::Completed)=>r.data.and_then(|v|serde_json::from_value(v).ok()).unwrap_or(LayerDetail{error_code:Some("invalid_response".into()),detail:"Bridge returned an invalid layer response.".into(),..empty}),r=>LayerDetail{error_code:r.error_code,detail:r.detail,..empty}}
+    }
+
+    pub async fn layer_transform(&self, input: LayerInput) -> LayerTransform {
+        let unsupported = || TransformValue {
+            supported: false,
+            value: None,
+            detail: "No live bridge response.".into(),
+        };
+        let empty = LayerTransform {
+            found: false,
+            error_code: Some("bridge_unavailable".into()),
+            detail: "No fresh heartbeat is available.".into(),
+            layer_id: None,
+            position: unsupported(),
+            scale: unsupported(),
+            rotation: unsupported(),
+            opacity: unsupported(),
+            anchor_point: unsupported(),
+        };
+        if self.fresh_heartbeat().await.is_none() {
+            return empty;
+        }
+        match self.submit_payload(Operation::GetLayerTransform,Uuid::new_v4(),serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id}),REQUEST_TIMEOUT).await {r if matches!(r.outcome,Outcome::Completed)=>r.data.and_then(|v|serde_json::from_value(v).ok()).unwrap_or(LayerTransform{error_code:Some("invalid_response".into()),detail:"Bridge returned an invalid transform response.".into(),..empty}),r=>LayerTransform{error_code:r.error_code,detail:r.detail,..empty}}
+    }
+
+    pub async fn list_project_items(&self, input: PageInput) -> ProjectItemPage {
+        let mut empty = ProjectItemPage {
+            page: input.page,
+            page_size: input.page_size,
+            total: 0,
+            items: vec![],
+            detail: "No fresh heartbeat is available.".into(),
+            error_code: Some("bridge_unavailable".into()),
+        };
+        if !valid_page(input.page_size) {
+            empty.error_code = Some("invalid_page".into());
+            empty.detail = "page_size must be between 1 and 50.".into();
+            return empty;
+        }
+        if self.fresh_heartbeat().await.is_none() {
+            return empty;
+        }
+        match self
+            .submit_payload(
+                Operation::ListProjectItems,
+                Uuid::new_v4(),
+                serde_json::json!({"page":input.page,"page_size":input.page_size}),
+                REQUEST_TIMEOUT,
+            )
+            .await
+        {
+            r if matches!(r.outcome, Outcome::Completed) => r
+                .data
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_else(|| {
+                    empty.error_code = Some("invalid_response".into());
+                    empty
+                }),
+            r => {
+                empty.error_code = r.error_code;
+                empty.detail = r.detail;
+                empty
+            }
+        }
+    }
+
+    pub async fn selection(&self) -> SelectionInfo {
+        let empty = SelectionInfo {
+            active_composition_id: None,
+            selected_layers: vec![],
+            selected_project_items: vec![],
+            detail: "No fresh heartbeat is available.".into(),
+        };
+        if self.fresh_heartbeat().await.is_none() {
+            return empty;
+        }
+        match self
+            .submit_payload(
+                Operation::GetSelection,
+                Uuid::new_v4(),
+                serde_json::json!({}),
+                REQUEST_TIMEOUT,
+            )
+            .await
+        {
+            r if matches!(r.outcome, Outcome::Completed) => r
+                .data
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or(empty),
+            _ => empty,
+        }
+    }
+}
+
+fn valid_page(page_size: u32) -> bool {
+    let _ = page_size;
+    (1..=50).contains(&page_size)
 }
 
 fn response(
@@ -321,7 +510,7 @@ async fn read_json<T: serde::de::DeserializeOwned>(path: &Path, max: usize) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{CompositionInfo, ProjectInfo};
+    use crate::protocol::{CompositionInfo, LayerSummary, ProjectInfo};
 
     fn test_bridge(name: &str) -> FileBridge {
         let root = std::env::temp_dir().join(format!("ae-mcp-phase2-{name}-{}", Uuid::new_v4()));
@@ -467,5 +656,58 @@ mod tests {
             .await;
         assert!(matches!(result.outcome, Outcome::Unknown));
         assert_eq!(result.error_code.as_deref(), Some("stale_generation"));
+    }
+
+    #[tokio::test]
+    async fn invalid_page_is_rejected_before_host_access() {
+        let bridge = test_bridge("invalid-page");
+        let result = bridge
+            .list_layers(CompositionPageInput {
+                composition_id: 1,
+                page: 0,
+                page_size: 0,
+            })
+            .await;
+        assert_eq!(result.error_code.as_deref(), Some("invalid_page"));
+    }
+
+    #[test]
+    fn unsupported_transform_is_explicit_and_serializable() {
+        let value = TransformValue {
+            supported: false,
+            value: None,
+            detail: "Not available on this layer.".into(),
+        };
+        let json = serde_json::to_value(value).unwrap();
+        assert_eq!(json["supported"], false);
+        assert!(json["detail"].as_str().unwrap().contains("Not available"));
+    }
+
+    #[test]
+    fn duplicate_names_are_not_identifiers() {
+        let a = LayerSummary {
+            id: 11,
+            index: 1,
+            name: "Duplicate".into(),
+            source_type: "footage".into(),
+            source_name: None,
+            in_point_seconds: 0.0,
+            out_point_seconds: 1.0,
+            enabled: true,
+            selected: false,
+        };
+        let b = LayerSummary {
+            id: 12,
+            index: 2,
+            name: "Duplicate".into(),
+            source_type: "footage".into(),
+            source_name: None,
+            in_point_seconds: 0.0,
+            out_point_seconds: 1.0,
+            enabled: true,
+            selected: false,
+        };
+        assert_ne!(a.id, b.id);
+        assert_eq!(a.name, b.name);
     }
 }

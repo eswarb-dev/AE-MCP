@@ -6,5 +6,5 @@ The Rust process is persistent and the bridge boundary is single-instance by des
 
 The explicit connection states are `disconnected`, `connecting`, `ready`, `busy`, and `stale`; request failures use `outcome_unknown` when execution may have begun. A stale host can leave mailbox files behind. Recovery is manual: inspect `scripts\doctor.ps1`, do not replay uncertain requests, restart After Effects, and remove only the project-owned bridge with `scripts\uninstall-bridge.ps1` if required.
 
-Phase 2 can add a loopback broker without changing the MCP-facing tool boundary. It must retain per-instance serialization, deadlines, stale-result rejection, and explicit outcome-unknown handling for interrupted in-flight operations.
+Phase 3 adds typed read-only operations for composition metadata, paginated layers, layer metadata/transforms, paginated project items, and selection. Host-side property access is performed once per request and returns explicit unsupported-property values. Duplicate names are not identifiers. A loopback broker remains out of scope and would have to retain per-instance serialization, deadlines, stale-result rejection, and explicit outcome-unknown handling.
 

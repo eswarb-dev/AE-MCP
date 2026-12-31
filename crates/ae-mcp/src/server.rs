@@ -30,7 +30,7 @@ impl AeServer {
 impl ServerHandler for AeServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("AE-MCP Phase 1 exposes read-only After Effects inspection tools. Host state is never inferred from process presence alone.")
+            .with_instructions("AE-MCP Phase 3 exposes read-only After Effects inspection tools. Host state is never inferred from process presence alone.")
     }
 }
 
@@ -88,6 +88,66 @@ impl AeServer {
         Parameters(_): Parameters<Empty>,
     ) -> Json<CompositionList> {
         Json(self.bridge.compositions().await)
+    }
+    #[tool(
+        name = "ae_get_composition_info",
+        description = "Return read-only metadata for a composition by stable ID.",
+        annotations(title = "AE composition info", read_only_hint = true)
+    )]
+    pub async fn composition_info(
+        &self,
+        Parameters(input): Parameters<CompositionInput>,
+    ) -> Json<CompositionDetail> {
+        Json(self.bridge.composition_info(input).await)
+    }
+    #[tool(
+        name = "ae_list_layers",
+        description = "Return a bounded page of read-only layer summaries for a composition.",
+        annotations(title = "AE list layers", read_only_hint = true)
+    )]
+    pub async fn list_layers(
+        &self,
+        Parameters(input): Parameters<CompositionPageInput>,
+    ) -> Json<LayerPage> {
+        Json(self.bridge.list_layers(input).await)
+    }
+    #[tool(
+        name = "ae_get_layer_info",
+        description = "Return read-only metadata for a layer by stable composition and layer IDs.",
+        annotations(title = "AE layer info", read_only_hint = true)
+    )]
+    pub async fn layer_info(&self, Parameters(input): Parameters<LayerInput>) -> Json<LayerDetail> {
+        Json(self.bridge.layer_info(input).await)
+    }
+    #[tool(
+        name = "ae_get_layer_transform",
+        description = "Return read-only transform values for a layer.",
+        annotations(title = "AE layer transform", read_only_hint = true)
+    )]
+    pub async fn layer_transform(
+        &self,
+        Parameters(input): Parameters<LayerInput>,
+    ) -> Json<LayerTransform> {
+        Json(self.bridge.layer_transform(input).await)
+    }
+    #[tool(
+        name = "ae_list_project_items",
+        description = "Return a bounded page of read-only project item summaries.",
+        annotations(title = "AE list project items", read_only_hint = true)
+    )]
+    pub async fn list_project_items(
+        &self,
+        Parameters(input): Parameters<PageInput>,
+    ) -> Json<ProjectItemPage> {
+        Json(self.bridge.list_project_items(input).await)
+    }
+    #[tool(
+        name = "ae_get_selection",
+        description = "Return the current read-only composition, layer, and project-item selection.",
+        annotations(title = "AE selection", read_only_hint = true)
+    )]
+    pub async fn selection(&self, Parameters(_): Parameters<Empty>) -> Json<SelectionInfo> {
+        Json(self.bridge.selection().await)
     }
 }
 
