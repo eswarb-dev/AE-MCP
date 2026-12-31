@@ -64,5 +64,5 @@ Phase 4 remains blocked on live bridge certification. The read-only mutation bou
 
 Repository-local identity: `eswarb-dev <eswarbalu28@gmail.com>`.
 
-The local checkpoint commit and final clean status are recorded after validation.
+Phase 3.3 checkpoint SHA: `924f490ba92f2c5f4a00662b40a337dcde599d86`. The working tree is clean after the checkpoint.
 
