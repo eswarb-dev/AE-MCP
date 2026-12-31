@@ -775,6 +775,30 @@ mod tests {
     }
 
     #[test]
+    fn startup_bridge_has_local_json_codec_and_bounded_failure_backoff() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bridge/extendscript/ae-mcp-startup.jsx"
+        ));
+        for marker in [
+            "jsonEscape",
+            "jsonStringify",
+            "jsonParse",
+            "String.fromCharCode",
+            "heartbeat_serialization",
+            "file_rename",
+            "heartbeat_backoff",
+            "scheduler_suspended",
+        ] {
+            assert!(
+                source.contains(marker),
+                "missing compatibility/recovery marker: {marker}"
+            );
+        }
+        assert!(!source.contains("eval(") && !source.contains("Function("));
+    }
+
+    #[test]
     fn duplicate_names_are_not_identifiers() {
         let a = LayerSummary {
             id: 11,

@@ -17,7 +17,7 @@
     log("entry", "ok");
     if ($.global.AE_MCP_RUNTIME && $.global.AE_MCP_RUNTIME.active && $.global.AE_MCP_RUNTIME.taskId !== null && typeof $.global.AE_MCP_RUNTIME.taskId !== "undefined") { log("duplicate_runtime", "active"); return; }
     if ($.global.AE_MCP_RUNTIME && $.global.AE_MCP_RUNTIME.active) { log("stale_runtime", "cleared"); $.global.AE_MCP_RUNTIME.active = false; }
-    var runtime = {active:true,taskId:null};
+    var runtime = {active:true,taskId:null,failureCount:0,status:"starting"};
     $.global.AE_MCP_RUNTIME = runtime;
     log("runtime_registration", "ok");
     var root = Folder(Folder.temp.fsName + "/ae-mcp");
@@ -31,25 +31,67 @@
     var generation = "jsx-" + new Date().getTime();
     var processing = false;
     var maxBytes = 256 * 1024;
-    var jsonAvailable = (typeof JSON !== "undefined" && typeof JSON.parse === "function" && typeof JSON.stringify === "function");
-    log("json_check", jsonAvailable ? "native" : "missing");
+    var nativeJsonAvailable = (typeof JSON !== "undefined" && typeof JSON.parse === "function" && typeof JSON.stringify === "function");
+    log("json_check", nativeJsonAvailable ? "native_fallback_codec" : "missing_fallback_codec");
     log("directory_creation", (root.exists && requests.exists && results.exists && cancel.exists) ? "ok" : "failed");
 
+    function jsonEscape(value) {
+        var text = String(value), output = "\"", code, hex, i;
+        for (i=0; i<text.length; i++) {
+            code = text.charCodeAt(i);
+            if (code === 34) output += "\\\"";
+            else if (code === 92) output += "\\\\";
+            else if (code === 8) output += "\\b";
+            else if (code === 12) output += "\\f";
+            else if (code === 10) output += "\\n";
+            else if (code === 13) output += "\\r";
+            else if (code === 9) output += "\\t";
+            else if (code < 32) { hex=code.toString(16); while (hex.length<4) hex="0"+hex; output += "\\u"+hex; }
+            else output += text.charAt(i);
+        }
+        return output + "\"";
+    }
+    function jsonStringify(value) {
+        var type=typeof value, output, first, key, i;
+        if (value === null) return "null";
+        if (type === "string") return jsonEscape(value);
+        if (type === "number") return (value !== value || value === Infinity || value === -Infinity) ? "null" : String(value);
+        if (type === "boolean") return value ? "true" : "false";
+        if (type !== "object") return "null";
+        if (value instanceof Array) { output="["; for(i=0;i<value.length;i++){if(i>0)output+=",";output+=jsonStringify(value[i]);} return output+"]"; }
+        output="{"; first=true;
+        for (key in value) if (Object.prototype.hasOwnProperty.call(value,key) && typeof value[key] !== "function") { if(!first)output+=","; first=false; output+=jsonEscape(key)+":"+jsonStringify(value[key]); }
+        return output+"}";
+    }
+    function jsonParse(text) {
+        var index=0;
+        function fail(message){throw "JSON parse error at " + index + ": " + message;}
+        function whitespace(){while(index<text.length && (text.charAt(index)===" " || text.charAt(index)==="\t" || text.charAt(index)==="\r" || text.charAt(index)==="\n"))index++;}
+        function stringValue(){var result="",quote,esc,hex; if(text.charAt(index)!=="\"")fail("string expected");index++;while(index<text.length){quote=text.charAt(index++);if(quote==="\"")return result;if(quote==="\\"){if(index>=text.length)fail("unfinished escape");esc=text.charAt(index++);if(esc==="\"")result+="\"";else if(esc==="\\")result+="\\";else if(esc==="/")result+="/";else if(esc==="b")result+="\b";else if(esc==="f")result+="\f";else if(esc==="n")result+="\n";else if(esc==="r")result+="\r";else if(esc==="t")result+="\t";else if(esc==="u"){hex=text.substr(index,4);if(!/^[0-9a-fA-F]{4}$/.test(hex))fail("bad unicode escape");result+=String.fromCharCode(parseInt(hex,16));index+=4;}else fail("bad escape");}else{if(quote.charCodeAt(0)<32)fail("control character");result+=quote;}}fail("unterminated string");}
+        function numberValue(){var start=index,part;while(index<text.length && "-+0123456789.eE".indexOf(text.charAt(index))>=0)index++;part=text.substring(start,index);if(!/^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/.test(part))fail("bad number");return parseFloat(part);}
+        function value(){var c;whitespace();c=text.charAt(index);if(c==="\"")return stringValue();if(c==="{"){index++;return objectValue();}if(c==="["){index++;return arrayValue();}if(text.substr(index,4)==="true"){index+=4;return true;}if(text.substr(index,5)==="false"){index+=5;return false;}if(text.substr(index,4)==="null"){index+=4;return null;}if(c==="-" || (c>="0" && c<="9"))return numberValue();fail("value expected");}
+        function arrayValue(){var result=[],c;whitespace();if(text.charAt(index)==="]"){index++;return result;}while(index<text.length){result.push(value());whitespace();c=text.charAt(index++);if(c==="]")return result;if(c!==",")fail("comma expected");}fail("unterminated array");}
+        function objectValue(){var result={},key,c;whitespace();if(text.charAt(index)==="}"){index++;return result;}while(index<text.length){whitespace();key=stringValue();whitespace();if(text.charAt(index++)!==":")fail("colon expected");result[key]=value();whitespace();c=text.charAt(index++);if(c=== "}")return result;if(c!==",")fail("comma expected");}fail("unterminated object");}
+        var result=value();whitespace();if(index!==text.length)fail("trailing data");return result;
+    }
+
     function read(file) {
-        if (!jsonAvailable) return null;
         if (!file.exists || file.length > maxBytes) return null;
         file.encoding = "UTF-8";
         if (!file.open("r")) return null;
         var text = file.read(); file.close();
-        try { return JSON.parse(text); } catch (e) { return null; }
+        try { return jsonParse(text); } catch (e) { log("request_parse_error", errorText(e)); return null; }
     }
     function writeAtomic(file, value) {
-        if (!jsonAvailable) return false;
-        var tmp = File(file.fsName + ".tmp-" + new Date().getTime());
-        tmp.encoding = "UTF-8"; if (!tmp.open("w")) return false;
-        tmp.write(JSON.stringify(value)); tmp.close();
-        if (file.exists) file.remove();
-        return tmp.rename(file.name);
+        var tmp, encoded;
+        try {
+            encoded=jsonStringify(value); log("heartbeat_serialization", "ok:"+encoded.length);
+            tmp=File(file.fsName + ".tmp-" + new Date().getTime()); tmp.encoding="UTF-8";
+            if(!tmp.open("w")){log("file_open", "failed");return false;} log("file_open", "ok");
+            tmp.write(encoded); tmp.close(); log("file_write", "ok"); log("file_close", "ok");
+            if(file.exists && !file.remove()){log("file_remove", "failed");return false;}
+            if(!tmp.rename(file.name)){log("file_rename", "failed");return false;} log("file_rename", "ok"); return true;
+        } catch(e){log("serialization_or_write_error", errorText(e));try{if(tmp)tmp.close();}catch(ignored){}return false;}
     }
     function heartbeat() {
         log("heartbeat_begin", "ok");
@@ -128,10 +170,16 @@
         processing = false;
     }
     function publishHeartbeat() {
-        try { var snapshot = heartbeat(); var published = writeAtomic(File(root.fsName + "/heartbeat.json"), snapshot); log("heartbeat_write", published ? "ok" : "failed"); } catch (e1) { log("heartbeat_error", errorText(e1)); }
+        try { var snapshot = heartbeat(); var published = writeAtomic(File(root.fsName + "/heartbeat.json"), snapshot); log("heartbeat_write", published ? "ok" : "failed"); return published; } catch (e1) { log("heartbeat_error", errorText(e1)); return false; }
+    }
+    function suspend(reason) {
+        runtime.status="suspended"; runtime.active=false;
+        if (runtime.taskId !== null) { try { app.cancelTask(runtime.taskId); log("scheduler_cleanup", "ok"); } catch (e4) { log("scheduler_cleanup_error", errorText(e4)); } }
+        try { var statusFile=File(root.fsName+"/bridge-status.txt"); statusFile.encoding="UTF-8"; statusFile.open("w"); statusFile.writeln("state=suspended"); statusFile.writeln("reason="+reason); statusFile.close(); } catch (e5) { log("status_write_error", errorText(e5)); }
+        log("scheduler_suspended", reason);
     }
     function tick() {
-        try { publishHeartbeat(); processOne(); log("callback_execution", "ok"); } catch (e2) { log("callback_error", errorText(e2)); }
+        try { if (!runtime.active) return; if (!publishHeartbeat()) { runtime.failureCount++; log("heartbeat_backoff", String(runtime.failureCount)); if(runtime.failureCount>=3){suspend("persistent_heartbeat_failure");return;} } else { runtime.failureCount=0; processOne(); } log("callback_execution", "ok"); } catch (e2) { log("callback_error", errorText(e2)); runtime.failureCount++; if(runtime.failureCount>=3)suspend("persistent_callback_failure"); }
     }
     $.global.AE_MCP_TICK = tick;
     $.global.AE_MCP_STOP = function () { if (runtime.taskId !== null) { try { app.cancelTask(runtime.taskId); } catch (e) {} } runtime.active=false; };
