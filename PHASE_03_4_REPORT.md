@@ -72,5 +72,5 @@ Phase 4 remains blocked until the corrected installed bridge produces a fresh he
 
 Repository-local identity: `eswarb-dev <eswarbalu28@gmail.com>`.
 
-The local checkpoint SHA is recorded after validation.
+Phase 3.4 checkpoint SHA: `d56bd2d8ff7fcf58fe8e09fd56063694c8b6b225`. The working tree is clean after the checkpoint.
 
