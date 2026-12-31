@@ -44,6 +44,8 @@ pub enum Outcome {
     Completed,
     Rejected,
     CancelledBeforeExecution,
+    #[serde(rename = "partially_completed")]
+    PartiallyCompleted,
     #[serde(rename = "outcome_unknown")]
     Unknown,
 }
@@ -137,6 +139,7 @@ pub struct RenameLayerInput {
     pub guard: WriteAuthorization,
     pub composition_id: u64,
     pub layer_id: u64,
+    pub expected_name: String,
     pub new_name: String,
 }
 

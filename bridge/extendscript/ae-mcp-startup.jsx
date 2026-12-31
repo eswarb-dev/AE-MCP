@@ -31,10 +31,12 @@
     var requests = Folder(root.fsName + "/requests");
     var results = Folder(root.fsName + "/results");
     var cancel = Folder(root.fsName + "/cancel");
+    var executions = Folder(root.fsName + "/executions");
     if (!root.exists) root.create();
     if (!requests.exists) requests.create();
     if (!results.exists) results.create();
     if (!cancel.exists) cancel.create();
+    if (!executions.exists) executions.create();
     var generation = "jsx-" + new Date().getTime();
     var processing = false;
     var maxBytes = 256 * 1024;
@@ -153,6 +155,16 @@
     function validColor(value) { return value instanceof Array && value.length === 3 && finiteNumber(value[0]) && finiteNumber(value[1]) && finiteNumber(value[2]) && value[0]>=0 && value[0]<=1 && value[1]>=0 && value[1]<=1 && value[2]>=0 && value[2]<=1; }
     function validDuration(value) { return finiteNumber(value) && value >= 0.001 && value <= 86400; }
     function validDimensions(width, height) { return finiteNumber(width) && finiteNumber(height) && width >= 1 && width <= 32768 && height >= 1 && height <= 32768; }
+    function isMutationOperation(operation) { return operation === "create_composition" || operation === "create_text_layer" || operation === "create_solid_layer" || operation === "create_null_layer" || operation === "rename_layer" || operation === "delete_layer"; }
+    function executionFile(request) { return File(executions.fsName + "/" + request.request_id + ".json"); }
+    function mutationStep(request, step) { if (!request._completed_steps) request._completed_steps=[]; request._completed_steps.push(step); }
+    function executionMarker(request, state, result) { return {request_id:request.request_id,runtime_generation:generation,operation:request.operation,state:state,response:result}; }
+    function priorExecution(request) {
+        var marker=read(executionFile(request));
+        if (!marker) return null;
+        if (marker.response) return marker.response;
+        return response(request,"outcome_unknown",{completed_steps:marker.completed_steps || []},"execution_marker_unreadable","A durable mutation execution marker exists but its response is unavailable; execution was not replayed.");
+    }
     function writeGuard(request) {
         if (!app.project || !app.project.file) return "No project is open.";
         if (request.payload.authorization !== "AE_MCP_WRITE_AUTHORIZED") return "Invalid write authorization.";
@@ -163,39 +175,41 @@
     function executeMutation(request, label, callback) {
         var guardError=writeGuard(request), begun=false;
         if (guardError) return mutationResponse(request,"rejected",null,"write_guard",guardError);
-        try { app.beginUndoGroup(label); begun=true; return mutationResponse(request,"completed",callback(),null,"Mutation completed in a single undo group; rollback is not guaranteed."); }
-        catch (mutationError) { return mutationResponse(request,"rejected",null,"mutation_failed",errorText(mutationError)); }
+        request._completed_steps=[];
+        try { app.beginUndoGroup(label); begun=true; request._mutation_started=true; var result=callback(); if(result && typeof result === "object") result.completed_steps=request._completed_steps; return mutationResponse(request,"completed",result,null,"Mutation completed in a single undo group; rollback is not guaranteed."); }
+        catch (mutationError) { var partial=request._completed_steps && request._completed_steps.length>0; return mutationResponse(request,partial?"partially_completed":"outcome_unknown",{completed_steps:request._completed_steps || [],mutation_started:request._mutation_started===true},"mutation_failed",(partial?"Mutation partially completed: ":"Mutation outcome is unknown: ")+errorText(mutationError)); }
         finally { if (begun) { try { app.endUndoGroup(); } catch (endError) { log("undo_group_cleanup_error",errorText(endError)); } } }
     }
     function createComposition(request) {
         var p=request.payload, comp;
         if (!validName(p.name) || !validDimensions(p.width,p.height) || !validDuration(p.duration_seconds) || !finiteNumber(p.frame_rate) || p.frame_rate<=0 || p.frame_rate>1000 || !validColor(p.background_color)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid composition parameters.");
-        return executeMutation(request,"AE-MCP create composition",function(){ comp=app.project.items.addComp(p.name,p.width,p.height,1,p.duration_seconds,p.frame_rate); comp.bgColor=p.background_color; return {composition_id:comp.id,name:comp.name,width:comp.width,height:comp.height,frame_rate:comp.frameRate,duration_seconds:comp.duration}; });
+        return executeMutation(request,"AE-MCP create composition",function(){ comp=app.project.items.addComp(p.name,p.width,p.height,1,p.duration_seconds,p.frame_rate); mutationStep(request,"composition_created"); comp.bgColor=p.background_color; mutationStep(request,"background_color_applied"); return {composition_id:comp.id,name:comp.name,width:comp.width,height:comp.height,frame_rate:comp.frameRate,duration_seconds:comp.duration}; });
     }
     function createTextLayer(request) {
         var p=request.payload, comp=findComp(p.composition_id), layer;
         if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
         if (!validName(p.name) || typeof p.text !== "string" || p.text.length>100000 || (p.position && !(p.position instanceof Array) || p.position && (p.position.length!==2 && p.position.length!==3)) || (p.font_size !== null && typeof p.font_size !== "undefined" && (!finiteNumber(p.font_size) || p.font_size<0.1 || p.font_size>10000))) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid text layer parameters.");
-        return executeMutation(request,"AE-MCP create text layer",function(){ var fontSupported=true; layer=comp.layers.addText(p.text); layer.name=p.name; if(p.position){try{layer.property("ADBE Transform Group").property("ADBE Position").setValue(p.position);}catch(positionError){return {composition_id:comp.id,layer_id:layerIdentifier(layer),font_supported:false,detail:"Layer created but initial position was unavailable."};}} if(p.font_size !== null && typeof p.font_size !== "undefined"){try{var doc=layer.property("ADBE Text Properties").property("ADBE Text Document").value;doc.fontSize=p.font_size;layer.property("ADBE Text Properties").property("ADBE Text Document").setValue(doc);}catch(fontError){fontSupported=false;}} return {composition_id:comp.id,layer_id:layerIdentifier(layer),name:layer.name,text:p.text,font_supported:fontSupported}; });
+        return executeMutation(request,"AE-MCP create text layer",function(){ var fontSupported=true; layer=comp.layers.addText(p.text); mutationStep(request,"text_layer_created"); layer.name=p.name; mutationStep(request,"text_layer_renamed"); if(p.position){try{layer.property("ADBE Transform Group").property("ADBE Position").setValue(p.position);mutationStep(request,"text_position_applied");}catch(positionError){return {composition_id:comp.id,layer_id:layerIdentifier(layer),font_supported:false,detail:"Layer created but initial position was unavailable."};}} if(p.font_size !== null && typeof p.font_size !== "undefined"){try{var doc=layer.property("ADBE Text Properties").property("ADBE Text Document").value;doc.fontSize=p.font_size;layer.property("ADBE Text Properties").property("ADBE Text Document").setValue(doc);mutationStep(request,"font_size_applied");}catch(fontError){fontSupported=false;}} return {composition_id:comp.id,layer_id:layerIdentifier(layer),name:layer.name,text:p.text,font_supported:fontSupported}; });
     }
     function createSolidLayer(request) {
         var p=request.payload, comp=findComp(p.composition_id), layer;
         if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
         if (!validName(p.name) || !validDimensions(p.width,p.height) || !validColor(p.color) || !validDuration(p.duration_seconds)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid solid layer parameters.");
-        return executeMutation(request,"AE-MCP create solid layer",function(){layer=comp.layers.addSolid(p.color,p.name,p.width,p.height,1,p.duration_seconds);return {composition_id:comp.id,layer_id:layerIdentifier(layer),name:layer.name,width:p.width,height:p.height,duration_seconds:p.duration_seconds};});
+        return executeMutation(request,"AE-MCP create solid layer",function(){layer=comp.layers.addSolid(p.color,p.name,p.width,p.height,1,p.duration_seconds);mutationStep(request,"solid_layer_created");return {composition_id:comp.id,layer_id:layerIdentifier(layer),name:layer.name,width:p.width,height:p.height,duration_seconds:p.duration_seconds};});
     }
     function createNullLayer(request) {
         var p=request.payload, comp=findComp(p.composition_id), layer;
         if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
         if (!validName(p.name) || (p.duration_seconds !== null && typeof p.duration_seconds !== "undefined" && !validDuration(p.duration_seconds))) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid null layer parameters.");
-        return executeMutation(request,"AE-MCP create null layer",function(){layer=(p.duration_seconds !== null && typeof p.duration_seconds !== "undefined") ? comp.layers.addNull(p.duration_seconds) : comp.layers.addNull();layer.name=p.name;return {composition_id:comp.id,layer_id:layerIdentifier(layer),name:layer.name};});
+        return executeMutation(request,"AE-MCP create null layer",function(){layer=(p.duration_seconds !== null && typeof p.duration_seconds !== "undefined") ? comp.layers.addNull(p.duration_seconds) : comp.layers.addNull();mutationStep(request,"null_layer_created");layer.name=p.name;mutationStep(request,"null_layer_renamed");return {composition_id:comp.id,layer_id:layerIdentifier(layer),name:layer.name};});
     }
     function renameLayer(request) {
         var p=request.payload, comp=findComp(p.composition_id), layer;
         if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
         layer=findLayer(comp,p.layer_id); if(!layer) return mutationResponse(request,"rejected",null,"invalid_layer_id","Layer ID was not found in the composition.");
-        if (!validName(p.new_name)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid layer name.");
-        return executeMutation(request,"AE-MCP rename layer",function(){var oldName=layer.name;layer.name=p.new_name;return {composition_id:comp.id,layer_id:layerIdentifier(layer),old_name:oldName,new_name:layer.name};});
+        if (!validName(p.expected_name) || !validName(p.new_name)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid layer name.");
+        if (layer.name !== p.expected_name) return mutationResponse(request,"rejected",null,"target_mismatch","Layer name no longer matches expected_name.");
+        return executeMutation(request,"AE-MCP rename layer",function(){var oldName=layer.name;layer.name=p.new_name;mutationStep(request,"layer_renamed");return {composition_id:comp.id,layer_id:layerIdentifier(layer),old_name:oldName,new_name:layer.name};});
     }
     function deleteLayer(request) {
         var p=request.payload, comp=findComp(p.composition_id), layer;
@@ -203,7 +217,7 @@
         layer=findLayer(comp,p.layer_id); if(!layer) return mutationResponse(request,"rejected",null,"invalid_layer_id","Layer ID was not found in the composition.");
         if (p.confirmation !== "DELETE_LAYER") return mutationResponse(request,"rejected",null,"delete_confirmation_required","Delete requires confirmation=DELETE_LAYER.");
         if (layer.name !== p.expected_name) return mutationResponse(request,"rejected",null,"target_mismatch","Layer name no longer matches expected_name.");
-        return executeMutation(request,"AE-MCP delete layer",function(){var oldName=layer.name, oldId=layerIdentifier(layer);layer.remove();return {composition_id:comp.id,layer_id:oldId,deleted_name:oldName};});
+        return executeMutation(request,"AE-MCP delete layer",function(){var oldName=layer.name, oldId=layerIdentifier(layer);layer.remove();mutationStep(request,"layer_deleted");return {composition_id:comp.id,layer_id:oldId,deleted_name:oldName};});
     }
     function response(request, outcome, data, code, detail) {
         return {protocol_version:2,request_id:request.request_id,runtime_generation:generation,operation:request.operation,outcome:outcome,data:data,error_code:code,detail:detail,host_received_unix_ms:request._host_received_unix_ms || null,host_completed_unix_ms:new Date().getTime()};
@@ -239,10 +253,19 @@
         if (entries.length > 0) {
             var file = entries[0], request = read(file);
             if (request && request.request_id) {
-                var result = handle(request, file);
-                writeAtomic(File(results.fsName + "/" + request.request_id + ".json"), result);
-                file.remove();
-                var c = File(cancel.fsName + "/" + request.request_id + ".cancel"); if (c.exists) c.remove();
+                var result, mutation=isMutationOperation(request.operation), prior=mutation ? priorExecution(request) : null, markerOk=true;
+                if (prior) result=prior;
+                else if (mutation) {
+                    markerOk=writeAtomic(executionFile(request),executionMarker(request,"started",null));
+                    if (!markerOk) result=response(request,"outcome_unknown",{completed_steps:[]},"execution_tracking_failed","Mutation was not started because durable execution tracking could not be published.");
+                    else {
+                        result=handle(request,file);
+                        if (!writeAtomic(executionFile(request),executionMarker(request,"finished",result))) result=response(request,"outcome_unknown",result.data,"execution_tracking_failed","Mutation executed, but its durable completion marker could not be published; do not replay.");
+                    }
+                } else result=handle(request,file);
+                var published=writeAtomic(File(results.fsName + "/" + request.request_id + ".json"), result);
+                if (published) { file.remove(); var c = File(cancel.fsName + "/" + request.request_id + ".cancel"); if (c.exists) c.remove(); }
+                else log("response_publication_failed",request.request_id);
             }
         }
         processing = false;

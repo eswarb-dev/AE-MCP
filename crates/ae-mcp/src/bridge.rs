@@ -630,14 +630,16 @@ impl FileBridge {
     pub async fn rename_layer(&self, input: RenameLayerInput) -> MutationResult {
         let operation = Operation::RenameLayer;
         let id = Uuid::new_v4();
-        if let Some(detail) = validate_name(&input.new_name) {
+        if let Some(detail) =
+            validate_name(&input.expected_name).or_else(|| validate_name(&input.new_name))
+        {
             return mutation_rejection(id, operation, "invalid_parameters", &detail);
         }
         self.submit_mutation(
             id,
             operation,
             &input.guard,
-            serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id,"new_name":input.new_name}),
+            serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id,"expected_name":input.expected_name,"new_name":input.new_name}),
             Some(input.composition_id),
             Some(input.layer_id),
         )
@@ -826,6 +828,7 @@ fn outcome_name(outcome: &Outcome) -> &'static str {
         Outcome::Completed => "completed",
         Outcome::Rejected => "rejected",
         Outcome::CancelledBeforeExecution => "cancelled_before_execution",
+        Outcome::PartiallyCompleted => "partially_completed",
         Outcome::Unknown => "outcome_unknown",
     }
 }
@@ -1130,6 +1133,34 @@ mod tests {
             r"d:\test\disposable.aep"
         ));
     }
+
+    #[test]
+    fn mutation_tracking_preserves_partial_and_duplicate_safety() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bridge/extendscript/ae-mcp-startup.jsx"
+        ));
+        for marker in [
+            "executions",
+            "priorExecution(request)",
+            "execution_tracking_failed",
+            "response_publication_failed",
+            "partially_completed",
+            "completed_steps",
+            "expected_name",
+            "mutation_started",
+        ] {
+            assert!(
+                source.contains(marker),
+                "missing mutation reliability marker: {marker}"
+            );
+        }
+        assert_eq!(
+            outcome_name(&Outcome::PartiallyCompleted),
+            "partially_completed"
+        );
+    }
+
     #[test]
     fn envelope_round_trips() {
         let r = RequestEnvelope {
