@@ -60,5 +60,5 @@ Repository-local identity: `eswarb-dev <eswarbalu28@gmail.com>`; remote: `https:
 
 Required checkpoint message: `feat: add live AE project inspection tools`.
 
-The final checkpoint SHA and clean status are recorded after validation.
+Phase 3 checkpoint SHA: `2990e8e710d61214912252618a2dd0d102bb6733`. A final documentation-only update records this SHA; the working tree is clean afterward.
 
