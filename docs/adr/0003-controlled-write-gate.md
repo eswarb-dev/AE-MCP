@@ -6,4 +6,4 @@ Mutation tools are typed and allowlisted, but remain disabled unless the Rust pr
 
 Rust validates parameters and identity before writing a mailbox request. ExtendScript repeats authorization, project identity, identifier, and operation validation at the host boundary. Mutation responses retain UUID, operation, outcome, runtime generation, affected IDs, metadata, and error code. A timeout after execution begins remains `outcome_unknown` and is never automatically replayed.
 
-Undo groups improve user-history cleanup but do not provide transactional rollback. No arbitrary JSX, shell execution, remote endpoint, autonomous editing, or automatic deletion is exposed.
+Mutation execution markers are durable within the project-owned mailbox. Existing malformed, oversized, unreadable, incomplete, or identity-mismatched markers fail closed as `outcome_unknown`; they never trigger a second write. Response publication retries reuse the marker response. Undo groups improve user-history cleanup but do not provide transactional rollback. No arbitrary JSX, shell execution, remote endpoint, autonomous editing, or automatic deletion is exposed.

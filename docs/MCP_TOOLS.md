@@ -12,8 +12,8 @@ Phase 5 adds:
 - `ae_create_text_layer`: composition ID, text, name, optional position and font size.
 - `ae_create_solid_layer`: composition ID, name, color, dimensions, duration.
 - `ae_create_null_layer`: composition ID, name, optional duration.
-- `ae_rename_layer`: composition/layer IDs and new name.
-- `ae_delete_layer`: composition/layer IDs, `confirmation=DELETE_LAYER`, and expected current layer name.
+- `ae_rename_layer`: composition/layer IDs, expected current layer name and index, and new name.
+- `ae_delete_layer`: composition/layer IDs, `confirmation=DELETE_LAYER`, and expected current layer name and index.
 
 Every write input also requires `project_path` and `authorization=AE_MCP_WRITE_AUTHORIZED`. The Rust server additionally requires `AE_MCP_WRITE_ENABLED=1` and `AE_MCP_WRITE_PROJECT_PATH` to identify an owner-authorized disposable project. The protected `D:\AE Projects\mcp-test.aep` is rejected by default. Write responses include request ID, operation, outcome, runtime generation, affected IDs, metadata, and error code.
 

@@ -635,11 +635,19 @@ impl FileBridge {
         {
             return mutation_rejection(id, operation, "invalid_parameters", &detail);
         }
+        if input.expected_index == 0 {
+            return mutation_rejection(
+                id,
+                operation,
+                "invalid_parameters",
+                "expected_index must be greater than zero.",
+            );
+        }
         self.submit_mutation(
             id,
             operation,
             &input.guard,
-            serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id,"expected_name":input.expected_name,"new_name":input.new_name}),
+            serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id,"expected_name":input.expected_name,"expected_index":input.expected_index,"new_name":input.new_name}),
             Some(input.composition_id),
             Some(input.layer_id),
         )
@@ -660,11 +668,19 @@ impl FileBridge {
         if let Some(detail) = validate_name(&input.expected_name) {
             return mutation_rejection(id, operation, "invalid_parameters", &detail);
         }
+        if input.expected_index == 0 {
+            return mutation_rejection(
+                id,
+                operation,
+                "invalid_parameters",
+                "expected_index must be greater than zero.",
+            );
+        }
         self.submit_mutation(
             id,
             operation,
             &input.guard,
-            serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id,"confirmation":input.confirmation,"expected_name":input.expected_name}),
+            serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id,"confirmation":input.confirmation,"expected_name":input.expected_name,"expected_index":input.expected_index}),
             Some(input.composition_id),
             Some(input.layer_id),
         )
@@ -1149,6 +1165,17 @@ mod tests {
             "completed_steps",
             "expected_name",
             "mutation_started",
+            "readDetailed",
+            "state:\"oversized\"",
+            "state:\"unreadable\"",
+            "state:\"malformed\"",
+            "execution_marker_",
+            "execution_marker_incomplete",
+            "execution_marker_identity_mismatch",
+            "expected_index",
+            "findMutationLayer",
+            "nameCount!==1",
+            "candidate.index===expectedIndex",
         ] {
             assert!(
                 source.contains(marker),
