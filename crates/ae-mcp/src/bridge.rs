@@ -750,6 +750,31 @@ mod tests {
     }
 
     #[test]
+    fn startup_diagnostics_cover_initialization_and_stale_runtime_recovery() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bridge/extendscript/ae-mcp-startup.jsx"
+        ));
+        for stage in [
+            "entry",
+            "json_check",
+            "directory_creation",
+            "runtime_registration",
+            "heartbeat_write",
+            "scheduling",
+            "callback_execution",
+        ] {
+            assert!(
+                source.contains(stage),
+                "missing bounded diagnostic stage: {stage}"
+            );
+        }
+        assert!(source.contains("stale_runtime"));
+        assert!(source.contains("errorText"));
+        assert!(source.contains("error.line"));
+    }
+
+    #[test]
     fn duplicate_names_are_not_identifiers() {
         let a = LayerSummary {
             id: 11,

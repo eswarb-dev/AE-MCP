@@ -1,8 +1,25 @@
 /* AE-MCP Phase 3 read-only mailbox adapter. No client script text is executed. */
 (function () {
-    if ($.global.AE_MCP_RUNTIME && $.global.AE_MCP_RUNTIME.active) return;
+    var logRoot = Folder(Folder.temp.fsName + "/ae-mcp");
+    if (!logRoot.exists) { try { logRoot.create(); } catch (e0) {} }
+    var logFile = File(logRoot.fsName + "/bridge-init.log");
+    var logCount = 0, logLimit = 64;
+    function errorText(error) {
+        var text = "error";
+        try { if (error.name) text = error.name; if (error.description) text += ": " + error.description; else if (error.message) text += ": " + error.message; if (error.line) text += " line=" + error.line; } catch (ignored) {}
+        return text;
+    }
+    function log(stage, value) {
+        if (logCount >= logLimit) return;
+        logCount++;
+        try { logFile.encoding = "UTF-8"; if (logFile.open("a")) { logFile.writeln(stage + "=" + value); logFile.close(); } } catch (ignored) {}
+    }
+    log("entry", "ok");
+    if ($.global.AE_MCP_RUNTIME && $.global.AE_MCP_RUNTIME.active && $.global.AE_MCP_RUNTIME.taskId !== null && typeof $.global.AE_MCP_RUNTIME.taskId !== "undefined") { log("duplicate_runtime", "active"); return; }
+    if ($.global.AE_MCP_RUNTIME && $.global.AE_MCP_RUNTIME.active) { log("stale_runtime", "cleared"); $.global.AE_MCP_RUNTIME.active = false; }
     var runtime = {active:true,taskId:null};
     $.global.AE_MCP_RUNTIME = runtime;
+    log("runtime_registration", "ok");
     var root = Folder(Folder.temp.fsName + "/ae-mcp");
     var requests = Folder(root.fsName + "/requests");
     var results = Folder(root.fsName + "/results");
@@ -15,6 +32,8 @@
     var processing = false;
     var maxBytes = 256 * 1024;
     var jsonAvailable = (typeof JSON !== "undefined" && typeof JSON.parse === "function" && typeof JSON.stringify === "function");
+    log("json_check", jsonAvailable ? "native" : "missing");
+    log("directory_creation", (root.exists && requests.exists && results.exists && cancel.exists) ? "ok" : "failed");
 
     function read(file) {
         if (!jsonAvailable) return null;
@@ -33,6 +52,7 @@
         return tmp.rename(file.name);
     }
     function heartbeat() {
+        log("heartbeat_begin", "ok");
         var comps = [], project = null;
         if (app.project) {
             project = {open:true, name:app.project.file ? app.project.file.name : null, path:app.project.file ? app.project.file.fsName : null, dirty:null, item_count:app.project.numItems, detail:"Read-only project metadata."};
@@ -41,6 +61,7 @@
                 if (item instanceof CompItem) comps.push({name:item.name,id:item.id,width:item.width,height:item.height,duration_seconds:item.duration,frame_rate:item.frameRate});
             }
         }
+        log("heartbeat_snapshot", project ? "project_present" : "no_project");
         return {runtime_generation:generation,timestamp:new Date().getTime(),app_version:app.version,project:project,compositions:comps};
     }
     function findComp(id) {
@@ -106,9 +127,14 @@
         }
         processing = false;
     }
-    function tick() { writeAtomic(File(root.fsName + "/heartbeat.json"), heartbeat()); processOne(); }
+    function publishHeartbeat() {
+        try { var snapshot = heartbeat(); var published = writeAtomic(File(root.fsName + "/heartbeat.json"), snapshot); log("heartbeat_write", published ? "ok" : "failed"); } catch (e1) { log("heartbeat_error", errorText(e1)); }
+    }
+    function tick() {
+        try { publishHeartbeat(); processOne(); log("callback_execution", "ok"); } catch (e2) { log("callback_error", errorText(e2)); }
+    }
     $.global.AE_MCP_TICK = tick;
     $.global.AE_MCP_STOP = function () { if (runtime.taskId !== null) { try { app.cancelTask(runtime.taskId); } catch (e) {} } runtime.active=false; };
     tick();
-    runtime.taskId = app.scheduleTask("$.global.AE_MCP_TICK();", 1000, true);
+    try { runtime.taskId = app.scheduleTask("$.global.AE_MCP_TICK();", 1000, true); log("scheduling", "ok:" + runtime.taskId); } catch (e3) { log("scheduling_error", errorText(e3)); runtime.active=false; }
 }());
