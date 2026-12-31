@@ -28,6 +28,8 @@ pub struct RequestEnvelope {
     pub operation: Operation,
     pub payload: serde_json::Value,
     pub deadline_unix_ms: u64,
+    #[serde(default)]
+    pub submitted_unix_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -50,6 +52,10 @@ pub struct ResponseEnvelope {
     pub data: Option<serde_json::Value>,
     pub error_code: Option<String>,
     pub detail: String,
+    #[serde(default)]
+    pub host_received_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub host_completed_unix_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

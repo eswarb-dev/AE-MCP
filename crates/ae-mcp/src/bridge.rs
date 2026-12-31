@@ -21,7 +21,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_millis(750);
+const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 2_500;
+const MIN_REQUEST_TIMEOUT_MS: u64 = 1_000;
+const MAX_REQUEST_TIMEOUT_MS: u64 = 10_000;
 const HEARTBEAT_MAX_AGE_MS: u64 = 2_000;
 const MAX_RETAINED_RESULTS: usize = 128;
 
@@ -118,6 +120,7 @@ impl FileBridge {
             operation,
             payload,
             deadline_unix_ms: now_ms() + deadline.as_millis() as u64,
+            submitted_unix_ms: Some(now_ms()),
         };
         if let Err(err) = atomic_write(&self.request_path(request_id), &envelope).await {
             return response(
@@ -229,7 +232,7 @@ impl FileBridge {
             return fallback;
         }
         match self
-            .submit(Operation::GetProjectInfo, Uuid::new_v4(), REQUEST_TIMEOUT)
+            .submit(Operation::GetProjectInfo, Uuid::new_v4(), request_timeout())
             .await
         {
             r if matches!(r.outcome, Outcome::Completed) => r
@@ -262,7 +265,11 @@ impl FileBridge {
             return fallback;
         }
         match self
-            .submit(Operation::ListCompositions, Uuid::new_v4(), REQUEST_TIMEOUT)
+            .submit(
+                Operation::ListCompositions,
+                Uuid::new_v4(),
+                request_timeout(),
+            )
             .await
         {
             r if matches!(r.outcome, Outcome::Completed) => r
@@ -300,7 +307,7 @@ impl FileBridge {
                 Operation::GetCompositionInfo,
                 Uuid::new_v4(),
                 serde_json::json!({"composition_id":input.composition_id}),
-                REQUEST_TIMEOUT,
+                request_timeout(),
             )
             .await
         {
@@ -338,7 +345,36 @@ impl FileBridge {
         if self.fresh_heartbeat().await.is_none() {
             return empty;
         }
-        match self.submit_payload(Operation::ListLayers,Uuid::new_v4(),serde_json::json!({"composition_id":input.composition_id,"page":input.page,"page_size":input.page_size}),REQUEST_TIMEOUT).await { r if matches!(r.outcome,Outcome::Completed)=>r.data.and_then(|v|serde_json::from_value(v).ok()).unwrap_or_else(||{empty.error_code=Some("invalid_response".into());empty}), r=>{empty.error_code=r.error_code;empty.detail=r.detail;empty} }
+        match self
+            .submit_payload(
+                Operation::ListLayers,
+                Uuid::new_v4(),
+                serde_json::json!({"composition_id":input.composition_id,"page":input.page,"page_size":input.page_size}),
+                request_timeout(),
+            )
+            .await
+        {
+            r if matches!(r.outcome, Outcome::Completed) => match r.data {
+                Some(data) => match serde_json::from_value(data) {
+                    Ok(page) => page,
+                    Err(error) => {
+                        empty.error_code = Some("invalid_response".into());
+                        empty.detail = format!("Bridge returned an invalid layer page: {error}");
+                        empty
+                    }
+                },
+                None => {
+                    empty.error_code = Some("invalid_response".into());
+                    empty.detail = "Bridge returned no layer page data.".into();
+                    empty
+                }
+            },
+            r => {
+                empty.error_code = r.error_code;
+                empty.detail = r.detail;
+                empty
+            }
+        }
     }
 
     pub async fn layer_info(&self, input: LayerInput) -> LayerDetail {
@@ -353,7 +389,7 @@ impl FileBridge {
         if self.fresh_heartbeat().await.is_none() {
             return empty;
         }
-        match self.submit_payload(Operation::GetLayerInfo,Uuid::new_v4(),serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id}),REQUEST_TIMEOUT).await {r if matches!(r.outcome,Outcome::Completed)=>r.data.and_then(|v|serde_json::from_value(v).ok()).unwrap_or(LayerDetail{error_code:Some("invalid_response".into()),detail:"Bridge returned an invalid layer response.".into(),..empty}),r=>LayerDetail{error_code:r.error_code,detail:r.detail,..empty}}
+        match self.submit_payload(Operation::GetLayerInfo,Uuid::new_v4(),serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id}),request_timeout()).await {r if matches!(r.outcome,Outcome::Completed)=>r.data.and_then(|v|serde_json::from_value(v).ok()).unwrap_or(LayerDetail{error_code:Some("invalid_response".into()),detail:"Bridge returned an invalid layer response.".into(),..empty}),r=>LayerDetail{error_code:r.error_code,detail:r.detail,..empty}}
     }
 
     pub async fn layer_transform(&self, input: LayerInput) -> LayerTransform {
@@ -376,7 +412,7 @@ impl FileBridge {
         if self.fresh_heartbeat().await.is_none() {
             return empty;
         }
-        match self.submit_payload(Operation::GetLayerTransform,Uuid::new_v4(),serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id}),REQUEST_TIMEOUT).await {r if matches!(r.outcome,Outcome::Completed)=>r.data.and_then(|v|serde_json::from_value(v).ok()).unwrap_or(LayerTransform{error_code:Some("invalid_response".into()),detail:"Bridge returned an invalid transform response.".into(),..empty}),r=>LayerTransform{error_code:r.error_code,detail:r.detail,..empty}}
+        match self.submit_payload(Operation::GetLayerTransform,Uuid::new_v4(),serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id}),request_timeout()).await {r if matches!(r.outcome,Outcome::Completed)=>r.data.and_then(|v|serde_json::from_value(v).ok()).unwrap_or(LayerTransform{error_code:Some("invalid_response".into()),detail:"Bridge returned an invalid transform response.".into(),..empty}),r=>LayerTransform{error_code:r.error_code,detail:r.detail,..empty}}
     }
 
     pub async fn list_project_items(&self, input: PageInput) -> ProjectItemPage {
@@ -401,7 +437,7 @@ impl FileBridge {
                 Operation::ListProjectItems,
                 Uuid::new_v4(),
                 serde_json::json!({"page":input.page,"page_size":input.page_size}),
-                REQUEST_TIMEOUT,
+                request_timeout(),
             )
             .await
         {
@@ -435,7 +471,7 @@ impl FileBridge {
                 Operation::GetSelection,
                 Uuid::new_v4(),
                 serde_json::json!({}),
-                REQUEST_TIMEOUT,
+                request_timeout(),
             )
             .await
         {
@@ -451,6 +487,18 @@ impl FileBridge {
 fn valid_page(page_size: u32) -> bool {
     let _ = page_size;
     (1..=50).contains(&page_size)
+}
+
+fn configured_request_timeout(value: Option<&str>) -> Duration {
+    let millis = value
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS)
+        .clamp(MIN_REQUEST_TIMEOUT_MS, MAX_REQUEST_TIMEOUT_MS);
+    Duration::from_millis(millis)
+}
+
+fn request_timeout() -> Duration {
+    configured_request_timeout(std::env::var("AE_MCP_REQUEST_TIMEOUT_MS").ok().as_deref())
 }
 
 fn response(
@@ -469,6 +517,8 @@ fn response(
         data: None,
         error_code: Some(code.into()),
         detail: detail.into(),
+        host_received_unix_ms: None,
+        host_completed_unix_ms: None,
     }
 }
 fn now_ms() -> u64 {
@@ -558,6 +608,30 @@ mod tests {
     fn stale_timestamp_is_not_fresh() {
         assert!(age_ms(0) > HEARTBEAT_MAX_AGE_MS)
     }
+
+    #[test]
+    fn request_timeout_is_bounded_and_configurable() {
+        assert_eq!(
+            configured_request_timeout(None),
+            Duration::from_millis(2_500)
+        );
+        assert_eq!(
+            configured_request_timeout(Some("500")),
+            Duration::from_millis(MIN_REQUEST_TIMEOUT_MS)
+        );
+        assert_eq!(
+            configured_request_timeout(Some("5000")),
+            Duration::from_millis(5_000)
+        );
+        assert_eq!(
+            configured_request_timeout(Some("999999")),
+            Duration::from_millis(MAX_REQUEST_TIMEOUT_MS)
+        );
+        assert_eq!(
+            configured_request_timeout(Some("not-a-number")),
+            Duration::from_millis(DEFAULT_REQUEST_TIMEOUT_MS)
+        );
+    }
     #[test]
     fn envelope_round_trips() {
         let r = RequestEnvelope {
@@ -567,6 +641,7 @@ mod tests {
             operation: Operation::GetProjectInfo,
             payload: serde_json::json!({}),
             deadline_unix_ms: now_ms(),
+            submitted_unix_ms: Some(now_ms()),
         };
         assert_eq!(
             serde_json::from_slice::<RequestEnvelope>(&serde_json::to_vec(&r).unwrap())
@@ -639,6 +714,8 @@ mod tests {
             data: None,
             error_code: None,
             detail: "stale".into(),
+            host_received_unix_ms: None,
+            host_completed_unix_ms: None,
         };
         tokio::fs::write(&result_path, serde_json::to_vec(&request).unwrap())
             .await
@@ -705,6 +782,9 @@ mod tests {
         assert!(!source.contains("=>"));
         assert!(source.contains("new Date().getTime()"));
         assert!(source.contains("AE_MCP_RUNTIME"));
+        assert!(source.contains("schedulerIntervalMs = 250"));
+        assert!(source.contains("heartbeatIntervalMs = 1000"));
+        assert!(source.contains("function layerIdentifier(layer)"));
     }
 
     #[test]
@@ -796,6 +876,18 @@ mod tests {
             );
         }
         assert!(!source.contains("eval(") && !source.contains("Function("));
+    }
+
+    #[test]
+    fn scheduler_processes_requests_more_frequently_than_heartbeat_writes() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bridge/extendscript/ae-mcp-startup.jsx"
+        ));
+        assert!(source.contains(
+            "if (lastHeartbeatAt === 0 || now - lastHeartbeatAt >= heartbeatIntervalMs)"
+        ));
+        assert!(source.contains("if (heartbeatOk) processOne();"));
     }
 
     #[test]

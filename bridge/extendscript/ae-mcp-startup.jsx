@@ -31,6 +31,10 @@
     var generation = "jsx-" + new Date().getTime();
     var processing = false;
     var maxBytes = 256 * 1024;
+    /* 250 ms polling bounds queue wait without running a second callback. */
+    var schedulerIntervalMs = 250;
+    var heartbeatIntervalMs = 1000;
+    var lastHeartbeatAt = 0;
     var nativeJsonAvailable = (typeof JSON !== "undefined" && typeof JSON.parse === "function" && typeof JSON.stringify === "function");
     log("json_check", nativeJsonAvailable ? "native_fallback_codec" : "missing_fallback_codec");
     log("directory_creation", (root.exists && requests.exists && results.exists && cancel.exists) ? "ok" : "failed");
@@ -116,17 +120,23 @@
         try { source = layer.source; if (source) { name = source.name; if (source instanceof FootageItem) type = "footage"; else if (source instanceof CompItem) type = "composition"; else type = "source"; } } catch (e) { type = "unsupported"; }
         return {source_type:type,source_name:name};
     }
+    function layerIdentifier(layer) {
+        var id = null;
+        try { if (typeof layer.id === "number" && !isNaN(layer.id)) id = layer.id; } catch (e) {}
+        /* AE 16.1.1 can expose Layer.id as null; index is host-derived and numeric. */
+        return id === null ? layer.index : id;
+    }
     function layerSummary(layer) {
         var source = sourceInfo(layer);
-        return {id:layer.id,index:layer.index,name:layer.name,source_type:source.source_type,source_name:source.source_name,in_point_seconds:layer.inPoint,out_point_seconds:layer.outPoint,enabled:layer.enabled,selected:layer.selected};
+        return {id:layerIdentifier(layer),index:layer.index,name:layer.name,source_type:source.source_type,source_name:source.source_name,in_point_seconds:layer.inPoint,out_point_seconds:layer.outPoint,enabled:layer.enabled,selected:layer.selected};
     }
-    function findLayer(comp, id) { if (!comp) return null; for (var i=1; i<=comp.numLayers; i++) if (comp.layer(i).id === id) return comp.layer(i); return null; }
+    function findLayer(comp, id) { if (!comp) return null; for (var i=1; i<=comp.numLayers; i++) if (layerIdentifier(comp.layer(i)) === id) return comp.layer(i); return null; }
     function transformValue(property, detail) { try { if (!property) return {supported:false,value:null,detail:detail}; return {supported:true,value:property.value,detail:"Read-only property value."}; } catch (e) { return {supported:false,value:null,detail:"Property is unavailable in this host: " + detail}; } }
     function transform(comp, layer) {
         var group = null; try { group = layer.property("ADBE Transform Group"); } catch (e) {}
         var position = null, scale = null, rotation = null, opacity = null, anchor = null;
         if (group) { anchor=group.property("ADBE Anchor Point"); position=group.property("ADBE Position"); scale=group.property("ADBE Scale"); rotation=group.property("ADBE Rotate Z") || group.property("ADBE Rotation"); opacity=group.property("ADBE Opacity"); }
-        return {found:true,error_code:null,detail:"Read-only transform metadata.",layer_id:layer.id,position:transformValue(position,"position"),scale:transformValue(scale,"scale"),rotation:transformValue(rotation,"rotation"),opacity:transformValue(opacity,"opacity"),anchor_point:transformValue(anchor,"anchor_point")};
+        return {found:true,error_code:null,detail:"Read-only transform metadata.",layer_id:layerIdentifier(layer),position:transformValue(position,"position"),scale:transformValue(scale,"scale"),rotation:transformValue(rotation,"rotation"),opacity:transformValue(opacity,"opacity"),anchor_point:transformValue(anchor,"anchor_point")};
     }
     function projectItems() {
         var items=[]; if (!app.project) return items;
@@ -135,9 +145,10 @@
     }
     function page(items, pageNumber, pageSize) { var start=pageNumber*pageSize, output=[]; for (var i=start; i<items.length && output.length<pageSize; i++) output.push(items[i]); return output; }
     function response(request, outcome, data, code, detail) {
-        return {protocol_version:2,request_id:request.request_id,runtime_generation:generation,operation:request.operation,outcome:outcome,data:data,error_code:code,detail:detail};
+        return {protocol_version:2,request_id:request.request_id,runtime_generation:generation,operation:request.operation,outcome:outcome,data:data,error_code:code,detail:detail,host_received_unix_ms:request._host_received_unix_ms || null,host_completed_unix_ms:new Date().getTime()};
     }
     function handle(request, file) {
+        request._host_received_unix_ms = new Date().getTime();
         var cancelFile = File(cancel.fsName + "/" + request.request_id + ".cancel");
         if (cancelFile.exists) return response(request, "cancelled_before_execution", null, "cancelled", "Cancelled before host execution.");
         if (request.protocol_version !== 2) return response(request, "rejected", null, "protocol_version", "Unsupported mailbox protocol version.");
@@ -179,10 +190,20 @@
         log("scheduler_suspended", reason);
     }
     function tick() {
-        try { if (!runtime.active) return; if (!publishHeartbeat()) { runtime.failureCount++; log("heartbeat_backoff", String(runtime.failureCount)); if(runtime.failureCount>=3){suspend("persistent_heartbeat_failure");return;} } else { runtime.failureCount=0; processOne(); } log("callback_execution", "ok"); } catch (e2) { log("callback_error", errorText(e2)); runtime.failureCount++; if(runtime.failureCount>=3)suspend("persistent_callback_failure"); }
+        try {
+            var now = new Date().getTime(), heartbeatOk = true;
+            if (!runtime.active) return;
+            if (lastHeartbeatAt === 0 || now - lastHeartbeatAt >= heartbeatIntervalMs) {
+                heartbeatOk = publishHeartbeat();
+                if (heartbeatOk) { lastHeartbeatAt = now; runtime.failureCount = 0; }
+                else { runtime.failureCount++; log("heartbeat_backoff", String(runtime.failureCount)); if(runtime.failureCount>=3){suspend("persistent_heartbeat_failure");return;} }
+            }
+            if (heartbeatOk) processOne();
+            log("callback_execution", "ok");
+        } catch (e2) { log("callback_error", errorText(e2)); runtime.failureCount++; if(runtime.failureCount>=3)suspend("persistent_callback_failure"); }
     }
     $.global.AE_MCP_TICK = tick;
     $.global.AE_MCP_STOP = function () { if (runtime.taskId !== null) { try { app.cancelTask(runtime.taskId); } catch (e) {} } runtime.active=false; };
     tick();
-    try { runtime.taskId = app.scheduleTask("$.global.AE_MCP_TICK();", 1000, true); log("scheduling", "ok:" + runtime.taskId); } catch (e3) { log("scheduling_error", errorText(e3)); runtime.active=false; }
+    try { runtime.taskId = app.scheduleTask("$.global.AE_MCP_TICK();", schedulerIntervalMs, true); log("scheduling", "ok:" + runtime.taskId + ":" + schedulerIntervalMs); } catch (e3) { log("scheduling_error", errorText(e3)); runtime.active=false; }
 }());
