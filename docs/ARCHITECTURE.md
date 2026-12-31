@@ -8,3 +8,5 @@ The explicit connection states are `disconnected`, `connecting`, `ready`, `busy`
 
 Phase 3 adds typed read-only operations for composition metadata, paginated layers, layer metadata/transforms, paginated project items, and selection. Host-side property access is performed once per request and returns explicit unsupported-property values. On AE 16.1.1, a null `Layer.id` is handled with a host-derived numeric layer-index fallback. Duplicate names are not identifiers. A loopback broker remains out of scope and would have to retain per-instance serialization, deadlines, stale-result rejection, and explicit outcome-unknown handling.
 
+Phase 5 adds typed mutation operations behind a separate write gate. Rust rejects writes unless `AE_MCP_WRITE_ENABLED` is true, `AE_MCP_WRITE_PROJECT_PATH` names a non-protected disposable project, the request path matches the configured identity, and the explicit authorization marker is present. JSX repeats the project/authorization checks and performs only the six typed operations inside bounded undo groups. A timeout after execution begins remains uncertain and is never replayed; undo groups are history grouping, not transactions.
+

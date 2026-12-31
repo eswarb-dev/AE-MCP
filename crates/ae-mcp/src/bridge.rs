@@ -2,10 +2,12 @@ use crate::{
     host,
     protocol::{
         ApplicationInfo, CompositionDetail, CompositionInput, CompositionList,
-        CompositionPageInput, ConnectionStatus, Heartbeat, LayerDetail, LayerInput, LayerPage,
-        LayerTransform, MAX_COMPOSITIONS, MAX_ENVELOPE_BYTES, Operation, Outcome, PROTOCOL_VERSION,
-        PageInput, ProjectInfo, ProjectItemPage, RequestEnvelope, ResponseEnvelope, SelectionInfo,
-        TransformValue,
+        CompositionPageInput, ConnectionStatus, CreateCompositionInput, CreateNullLayerInput,
+        CreateSolidLayerInput, CreateTextLayerInput, DeleteLayerInput, Heartbeat, LayerDetail,
+        LayerInput, LayerPage, LayerTransform, MAX_COMPOSITIONS, MAX_ENVELOPE_BYTES,
+        MutationResult, Operation, Outcome, PROTOCOL_VERSION, PageInput, ProjectInfo,
+        ProjectItemPage, RenameLayerInput, RequestEnvelope, ResponseEnvelope, SelectionInfo,
+        TransformValue, WriteAuthorization,
     },
 };
 use anyhow::Result;
@@ -547,6 +549,239 @@ impl FileBridge {
             },
         }
     }
+
+    pub async fn create_composition(&self, input: CreateCompositionInput) -> MutationResult {
+        let operation = Operation::CreateComposition;
+        let id = Uuid::new_v4();
+        if let Some(detail) = validate_composition_input(&input) {
+            return mutation_rejection(id, operation, "invalid_parameters", &detail);
+        }
+        self.submit_mutation(
+            id,
+            operation,
+            &input.guard,
+            serde_json::json!({
+                "name": input.name,
+                "width": input.width,
+                "height": input.height,
+                "frame_rate": input.frame_rate,
+                "duration_seconds": input.duration_seconds,
+                "background_color": input.background_color,
+            }),
+            None,
+            None,
+        )
+        .await
+    }
+
+    pub async fn create_text_layer(&self, input: CreateTextLayerInput) -> MutationResult {
+        let operation = Operation::CreateTextLayer;
+        let id = Uuid::new_v4();
+        if let Some(detail) = validate_text_input(&input) {
+            return mutation_rejection(id, operation, "invalid_parameters", &detail);
+        }
+        self.submit_mutation(
+            id,
+            operation,
+            &input.guard,
+            serde_json::json!({"composition_id":input.composition_id,"text":input.text,"name":input.name,"position":input.position,"font_size":input.font_size}),
+            Some(input.composition_id),
+            None,
+        )
+        .await
+    }
+
+    pub async fn create_solid_layer(&self, input: CreateSolidLayerInput) -> MutationResult {
+        let operation = Operation::CreateSolidLayer;
+        let id = Uuid::new_v4();
+        if let Some(detail) = validate_solid_input(&input) {
+            return mutation_rejection(id, operation, "invalid_parameters", &detail);
+        }
+        self.submit_mutation(
+            id,
+            operation,
+            &input.guard,
+            serde_json::json!({"composition_id":input.composition_id,"name":input.name,"color":input.color,"width":input.width,"height":input.height,"duration_seconds":input.duration_seconds}),
+            Some(input.composition_id),
+            None,
+        )
+        .await
+    }
+
+    pub async fn create_null_layer(&self, input: CreateNullLayerInput) -> MutationResult {
+        let operation = Operation::CreateNullLayer;
+        let id = Uuid::new_v4();
+        if let Some(detail) = validate_name(&input.name)
+            .or_else(|| validate_optional_duration(input.duration_seconds))
+        {
+            return mutation_rejection(id, operation, "invalid_parameters", &detail);
+        }
+        self.submit_mutation(
+            id,
+            operation,
+            &input.guard,
+            serde_json::json!({"composition_id":input.composition_id,"name":input.name,"duration_seconds":input.duration_seconds}),
+            Some(input.composition_id),
+            None,
+        )
+        .await
+    }
+
+    pub async fn rename_layer(&self, input: RenameLayerInput) -> MutationResult {
+        let operation = Operation::RenameLayer;
+        let id = Uuid::new_v4();
+        if let Some(detail) = validate_name(&input.new_name) {
+            return mutation_rejection(id, operation, "invalid_parameters", &detail);
+        }
+        self.submit_mutation(
+            id,
+            operation,
+            &input.guard,
+            serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id,"new_name":input.new_name}),
+            Some(input.composition_id),
+            Some(input.layer_id),
+        )
+        .await
+    }
+
+    pub async fn delete_layer(&self, input: DeleteLayerInput) -> MutationResult {
+        let operation = Operation::DeleteLayer;
+        let id = Uuid::new_v4();
+        if input.confirmation != "DELETE_LAYER" {
+            return mutation_rejection(
+                id,
+                operation,
+                "delete_confirmation_required",
+                "Delete requires confirmation=DELETE_LAYER.",
+            );
+        }
+        if let Some(detail) = validate_name(&input.expected_name) {
+            return mutation_rejection(id, operation, "invalid_parameters", &detail);
+        }
+        self.submit_mutation(
+            id,
+            operation,
+            &input.guard,
+            serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id,"confirmation":input.confirmation,"expected_name":input.expected_name}),
+            Some(input.composition_id),
+            Some(input.layer_id),
+        )
+        .await
+    }
+
+    async fn submit_mutation(
+        &self,
+        id: Uuid,
+        operation: Operation,
+        guard: &WriteAuthorization,
+        payload: serde_json::Value,
+        composition_id: Option<u64>,
+        layer_id: Option<u64>,
+    ) -> MutationResult {
+        let heartbeat = match self.authorize_write(id, operation, guard).await {
+            Ok(value) => value,
+            Err(result) => return *result,
+        };
+        let response = self
+            .submit_payload(operation, id, payload, request_timeout())
+            .await;
+        MutationResult {
+            request_id: id.to_string(),
+            operation: operation_name(operation).into(),
+            outcome: outcome_name(&response.outcome).into(),
+            runtime_generation: if response.runtime_generation.is_empty() {
+                Some(heartbeat.runtime_generation)
+            } else {
+                Some(response.runtime_generation)
+            },
+            affected_composition_id: composition_id,
+            affected_layer_id: layer_id,
+            metadata: response.data.unwrap_or(serde_json::Value::Null),
+            error_code: response.error_code,
+            detail: response.detail,
+        }
+    }
+
+    async fn authorize_write(
+        &self,
+        id: Uuid,
+        operation: Operation,
+        guard: &WriteAuthorization,
+    ) -> std::result::Result<Heartbeat, Box<MutationResult>> {
+        if !write_enabled() {
+            return Err(Box::new(mutation_rejection(
+                id,
+                operation,
+                "write_disabled",
+                "Write mode is disabled. Set AE_MCP_WRITE_ENABLED=1 for an authorized disposable project.",
+            )));
+        }
+        if guard.authorization != "AE_MCP_WRITE_AUTHORIZED" {
+            return Err(Box::new(mutation_rejection(
+                id,
+                operation,
+                "unauthorized",
+                "The write authorization value is invalid.",
+            )));
+        }
+        let expected = match std::env::var("AE_MCP_WRITE_PROJECT_PATH") {
+            Ok(path) if !path.trim().is_empty() => path,
+            _ => {
+                return Err(Box::new(mutation_rejection(
+                    id,
+                    operation,
+                    "write_project_not_configured",
+                    "AE_MCP_WRITE_PROJECT_PATH must identify a disposable test project.",
+                )));
+            }
+        };
+        if same_path(&expected, &protected_project_path()) {
+            return Err(Box::new(mutation_rejection(
+                id,
+                operation,
+                "protected_project",
+                "The configured write project is protected and cannot be edited.",
+            )));
+        }
+        if !same_path(&expected, &guard.project_path) {
+            return Err(Box::new(mutation_rejection(
+                id,
+                operation,
+                "project_identity_mismatch",
+                "The request project path does not match AE_MCP_WRITE_PROJECT_PATH.",
+            )));
+        }
+        let Some((heartbeat, _)) = self.fresh_heartbeat().await else {
+            return Err(Box::new(mutation_rejection(
+                id,
+                operation,
+                "bridge_unavailable",
+                "No fresh heartbeat is available for the write authorization check.",
+            )));
+        };
+        let Some(project) = heartbeat.project.as_ref() else {
+            return Err(Box::new(mutation_rejection(
+                id,
+                operation,
+                "project_not_open",
+                "The authorized write project is not open.",
+            )));
+        };
+        if !project.open
+            || project
+                .path
+                .as_deref()
+                .is_none_or(|path| !same_path(path, &expected))
+        {
+            return Err(Box::new(mutation_rejection(
+                id,
+                operation,
+                "project_identity_mismatch",
+                "The open AE project does not match the authorized disposable project.",
+            )));
+        }
+        Ok(heartbeat)
+    }
 }
 
 fn valid_page(page_size: u32) -> bool {
@@ -564,6 +799,159 @@ fn configured_request_timeout(value: Option<&str>) -> Duration {
 
 fn request_timeout() -> Duration {
     configured_request_timeout(std::env::var("AE_MCP_REQUEST_TIMEOUT_MS").ok().as_deref())
+}
+
+fn operation_name(operation: Operation) -> &'static str {
+    match operation {
+        Operation::GetApplicationInfo => "get_application_info",
+        Operation::GetProjectInfo => "get_project_info",
+        Operation::ListCompositions => "list_compositions",
+        Operation::GetCompositionInfo => "get_composition_info",
+        Operation::ListLayers => "list_layers",
+        Operation::GetLayerInfo => "get_layer_info",
+        Operation::GetLayerTransform => "get_layer_transform",
+        Operation::ListProjectItems => "list_project_items",
+        Operation::GetSelection => "get_selection",
+        Operation::CreateComposition => "create_composition",
+        Operation::CreateTextLayer => "create_text_layer",
+        Operation::CreateSolidLayer => "create_solid_layer",
+        Operation::CreateNullLayer => "create_null_layer",
+        Operation::RenameLayer => "rename_layer",
+        Operation::DeleteLayer => "delete_layer",
+    }
+}
+
+fn outcome_name(outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::Completed => "completed",
+        Outcome::Rejected => "rejected",
+        Outcome::CancelledBeforeExecution => "cancelled_before_execution",
+        Outcome::Unknown => "outcome_unknown",
+    }
+}
+
+fn mutation_rejection(
+    id: Uuid,
+    operation: Operation,
+    error_code: &str,
+    detail: &str,
+) -> MutationResult {
+    MutationResult {
+        request_id: id.to_string(),
+        operation: operation_name(operation).into(),
+        outcome: "rejected".into(),
+        runtime_generation: None,
+        affected_composition_id: None,
+        affected_layer_id: None,
+        metadata: serde_json::Value::Null,
+        error_code: Some(error_code.into()),
+        detail: detail.into(),
+    }
+}
+
+fn write_enabled() -> bool {
+    matches!(
+        std::env::var("AE_MCP_WRITE_ENABLED")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    )
+}
+
+fn protected_project_path() -> String {
+    std::env::var("AE_MCP_PROTECTED_PROJECT_PATH")
+        .unwrap_or_else(|_| r"D:\AE Projects\mcp-test.aep".into())
+}
+
+fn same_path(left: &str, right: &str) -> bool {
+    left.replace('/', "\\")
+        .trim_end_matches('\\')
+        .eq_ignore_ascii_case(right.replace('/', "\\").trim_end_matches('\\'))
+}
+
+fn validate_name(name: &str) -> Option<String> {
+    if name.trim().is_empty() || name.len() > 255 {
+        Some("Names must be between 1 and 255 characters.".into())
+    } else {
+        None
+    }
+}
+
+fn validate_color(color: &[f64]) -> Option<String> {
+    if color.len() != 3
+        || color
+            .iter()
+            .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+    {
+        Some("Color must contain exactly three finite values in the range 0..=1.".into())
+    } else {
+        None
+    }
+}
+
+fn validate_duration(duration: f64) -> Option<String> {
+    if !duration.is_finite() || !(0.001..=86_400.0).contains(&duration) {
+        Some("Duration must be finite and between 0.001 and 86400 seconds.".into())
+    } else {
+        None
+    }
+}
+
+fn validate_optional_duration(duration: Option<f64>) -> Option<String> {
+    duration.and_then(validate_duration)
+}
+
+fn validate_position(position: &Option<Vec<f64>>) -> Option<String> {
+    if let Some(values) = position
+        && ((values.len() != 2 && values.len() != 3)
+            || values.iter().any(|value| !value.is_finite()))
+    {
+        return Some("Position must contain two or three finite values.".into());
+    }
+    None
+}
+
+fn validate_composition_input(input: &CreateCompositionInput) -> Option<String> {
+    validate_name(&input.name)
+        .or_else(|| {
+            (input.width == 0 || input.width > 32_768).then(|| "Width must be 1..=32768.".into())
+        })
+        .or_else(|| {
+            (input.height == 0 || input.height > 32_768).then(|| "Height must be 1..=32768.".into())
+        })
+        .or_else(|| {
+            (!input.frame_rate.is_finite() || !(0.001..=1_000.0).contains(&input.frame_rate))
+                .then(|| "Frame rate must be finite and between 0.001 and 1000.".into())
+        })
+        .or_else(|| validate_duration(input.duration_seconds))
+        .or_else(|| validate_color(&input.background_color))
+}
+
+fn validate_text_input(input: &CreateTextLayerInput) -> Option<String> {
+    validate_name(&input.name)
+        .or_else(|| {
+            (input.text.len() > 100_000).then(|| "Text content exceeds 100000 bytes.".into())
+        })
+        .or_else(|| validate_position(&input.position))
+        .or_else(|| {
+            input.font_size.and_then(|size| {
+                (!size.is_finite() || !(0.1..=10_000.0).contains(&size))
+                    .then(|| "Font size must be finite and between 0.1 and 10000.".into())
+            })
+        })
+}
+
+fn validate_solid_input(input: &CreateSolidLayerInput) -> Option<String> {
+    validate_name(&input.name)
+        .or_else(|| {
+            (input.width == 0 || input.width > 32_768).then(|| "Width must be 1..=32768.".into())
+        })
+        .or_else(|| {
+            (input.height == 0 || input.height > 32_768).then(|| "Height must be 1..=32768.".into())
+        })
+        .or_else(|| validate_color(&input.color))
+        .or_else(|| validate_duration(input.duration_seconds))
 }
 
 fn response(
@@ -702,6 +1090,45 @@ mod tests {
             configured_request_timeout(Some("not-a-number")),
             Duration::from_millis(DEFAULT_REQUEST_TIMEOUT_MS)
         );
+    }
+
+    #[test]
+    fn mutation_validation_rejects_unsafe_parameters() {
+        let guard = WriteAuthorization {
+            project_path: r"D:\AE Projects\disposable.aep".into(),
+            authorization: "AE_MCP_WRITE_AUTHORIZED".into(),
+        };
+        let invalid = CreateCompositionInput {
+            guard,
+            name: String::new(),
+            width: 0,
+            height: 0,
+            frame_rate: 0.0,
+            duration_seconds: -1.0,
+            background_color: vec![2.0, 0.0],
+        };
+        assert!(validate_composition_input(&invalid).is_some());
+        assert!(validate_color(&[0.0, 0.5]).is_some());
+        assert!(validate_duration(0.0).is_some());
+    }
+
+    #[test]
+    fn delete_requires_confirmation_and_expected_target_metadata() {
+        let result = mutation_rejection(
+            Uuid::new_v4(),
+            Operation::DeleteLayer,
+            "delete_confirmation_required",
+            "confirmation required",
+        );
+        assert_eq!(result.outcome, "rejected");
+        assert_eq!(
+            result.error_code.as_deref(),
+            Some("delete_confirmation_required")
+        );
+        assert!(same_path(
+            r"D:/test/disposable.aep",
+            r"d:\test\disposable.aep"
+        ));
     }
     #[test]
     fn envelope_round_trips() {
@@ -865,14 +1292,12 @@ mod tests {
     }
 
     #[test]
-    fn read_only_dispatch_allowlist_excludes_mutation_entrypoints() {
+    fn dispatch_allowlist_excludes_arbitrary_execution() {
         let source = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../bridge/extendscript/ae-mcp-startup.jsx"
         ));
         for forbidden in [
-            "addComp",
-            "layers.add",
             "app.newProject",
             "app.open",
             "app.executeCommand",
@@ -880,6 +1305,8 @@ mod tests {
             "project.close",
             "importFile",
             "renderQueue",
+            "eval(",
+            "Function(",
         ] {
             assert!(
                 !source.contains(forbidden),
@@ -904,6 +1331,18 @@ mod tests {
                     && !encoded.contains("render")
             );
         }
+        for operation in [
+            Operation::CreateComposition,
+            Operation::CreateTextLayer,
+            Operation::CreateSolidLayer,
+            Operation::CreateNullLayer,
+            Operation::RenameLayer,
+            Operation::DeleteLayer,
+        ] {
+            let encoded = serde_json::to_string(&operation).unwrap();
+            assert!(source.contains(&format!("request.operation === {}", encoded)));
+        }
+        assert!(source.contains("request.payload.authorization !== \"AE_MCP_WRITE_AUTHORIZED\""));
     }
 
     #[test]

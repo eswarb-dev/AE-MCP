@@ -30,7 +30,7 @@ impl AeServer {
 impl ServerHandler for AeServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("AE-MCP Phase 3 exposes read-only After Effects inspection tools. Host state is never inferred from process presence alone.")
+            .with_instructions("AE-MCP exposes read-only inspection plus explicitly authorized, protected write tools. Write mode is disabled by default and never executes arbitrary scripts.")
     }
 }
 
@@ -148,6 +148,72 @@ impl AeServer {
     )]
     pub async fn selection(&self, Parameters(_): Parameters<Empty>) -> Json<SelectionInfo> {
         Json(self.bridge.selection().await)
+    }
+    #[tool(
+        name = "ae_create_composition",
+        description = "Create a composition only in an explicitly authorized disposable project.",
+        annotations(title = "AE create composition", read_only_hint = false)
+    )]
+    pub async fn create_composition(
+        &self,
+        Parameters(input): Parameters<CreateCompositionInput>,
+    ) -> Json<MutationResult> {
+        Json(self.bridge.create_composition(input).await)
+    }
+    #[tool(
+        name = "ae_create_text_layer",
+        description = "Create a text layer only in an explicitly authorized disposable project.",
+        annotations(title = "AE create text layer", read_only_hint = false)
+    )]
+    pub async fn create_text_layer(
+        &self,
+        Parameters(input): Parameters<CreateTextLayerInput>,
+    ) -> Json<MutationResult> {
+        Json(self.bridge.create_text_layer(input).await)
+    }
+    #[tool(
+        name = "ae_create_solid_layer",
+        description = "Create a solid layer only in an explicitly authorized disposable project.",
+        annotations(title = "AE create solid layer", read_only_hint = false)
+    )]
+    pub async fn create_solid_layer(
+        &self,
+        Parameters(input): Parameters<CreateSolidLayerInput>,
+    ) -> Json<MutationResult> {
+        Json(self.bridge.create_solid_layer(input).await)
+    }
+    #[tool(
+        name = "ae_create_null_layer",
+        description = "Create a null layer only in an explicitly authorized disposable project.",
+        annotations(title = "AE create null layer", read_only_hint = false)
+    )]
+    pub async fn create_null_layer(
+        &self,
+        Parameters(input): Parameters<CreateNullLayerInput>,
+    ) -> Json<MutationResult> {
+        Json(self.bridge.create_null_layer(input).await)
+    }
+    #[tool(
+        name = "ae_rename_layer",
+        description = "Rename a layer only in an explicitly authorized disposable project.",
+        annotations(title = "AE rename layer", read_only_hint = false)
+    )]
+    pub async fn rename_layer(
+        &self,
+        Parameters(input): Parameters<RenameLayerInput>,
+    ) -> Json<MutationResult> {
+        Json(self.bridge.rename_layer(input).await)
+    }
+    #[tool(
+        name = "ae_delete_layer",
+        description = "Delete a specifically confirmed layer only in an authorized disposable project.",
+        annotations(title = "AE delete layer", read_only_hint = false)
+    )]
+    pub async fn delete_layer(
+        &self,
+        Parameters(input): Parameters<DeleteLayerInput>,
+    ) -> Json<MutationResult> {
+        Json(self.bridge.delete_layer(input).await)
     }
 }
 

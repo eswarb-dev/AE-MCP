@@ -18,6 +18,12 @@ pub enum Operation {
     GetLayerTransform,
     ListProjectItems,
     GetSelection,
+    CreateComposition,
+    CreateTextLayer,
+    CreateSolidLayer,
+    CreateNullLayer,
+    RenameLayer,
+    DeleteLayer,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +79,88 @@ pub struct CompositionInput {
 pub struct LayerInput {
     pub composition_id: u64,
     pub layer_id: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WriteAuthorization {
+    pub project_path: String,
+    pub authorization: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CreateCompositionInput {
+    #[serde(flatten)]
+    pub guard: WriteAuthorization,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub frame_rate: f64,
+    pub duration_seconds: f64,
+    pub background_color: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CreateTextLayerInput {
+    #[serde(flatten)]
+    pub guard: WriteAuthorization,
+    pub composition_id: u64,
+    pub text: String,
+    pub name: String,
+    pub position: Option<Vec<f64>>,
+    pub font_size: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CreateSolidLayerInput {
+    #[serde(flatten)]
+    pub guard: WriteAuthorization,
+    pub composition_id: u64,
+    pub name: String,
+    pub color: Vec<f64>,
+    pub width: u32,
+    pub height: u32,
+    pub duration_seconds: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CreateNullLayerInput {
+    #[serde(flatten)]
+    pub guard: WriteAuthorization,
+    pub composition_id: u64,
+    pub name: String,
+    pub duration_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RenameLayerInput {
+    #[serde(flatten)]
+    pub guard: WriteAuthorization,
+    pub composition_id: u64,
+    pub layer_id: u64,
+    pub new_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DeleteLayerInput {
+    #[serde(flatten)]
+    pub guard: WriteAuthorization,
+    pub composition_id: u64,
+    pub layer_id: u64,
+    pub confirmation: String,
+    pub expected_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MutationResult {
+    pub request_id: String,
+    pub operation: String,
+    pub outcome: String,
+    pub runtime_generation: Option<String>,
+    pub affected_composition_id: Option<u64>,
+    pub affected_layer_id: Option<u64>,
+    pub metadata: serde_json::Value,
+    pub error_code: Option<String>,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

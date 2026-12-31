@@ -148,6 +148,63 @@
         return items;
     }
     function page(items, pageNumber, pageSize) { var start=pageNumber*pageSize, output=[]; for (var i=start; i<items.length && output.length<pageSize; i++) output.push(items[i]); return output; }
+    function finiteNumber(value) { return typeof value === "number" && isFinite(value); }
+    function validName(value) { return typeof value === "string" && value.length > 0 && value.length <= 255; }
+    function validColor(value) { return value instanceof Array && value.length === 3 && finiteNumber(value[0]) && finiteNumber(value[1]) && finiteNumber(value[2]) && value[0]>=0 && value[0]<=1 && value[1]>=0 && value[1]<=1 && value[2]>=0 && value[2]<=1; }
+    function validDuration(value) { return finiteNumber(value) && value >= 0.001 && value <= 86400; }
+    function validDimensions(width, height) { return finiteNumber(width) && finiteNumber(height) && width >= 1 && width <= 32768 && height >= 1 && height <= 32768; }
+    function writeGuard(request) {
+        if (!app.project || !app.project.file) return "No project is open.";
+        if (request.payload.authorization !== "AE_MCP_WRITE_AUTHORIZED") return "Invalid write authorization.";
+        if (request.payload.project_path !== app.project.file.fsName) return "Project identity does not match the authorized path.";
+        return null;
+    }
+    function mutationResponse(request, outcome, data, code, detail) { return response(request,outcome,data,code,detail); }
+    function executeMutation(request, label, callback) {
+        var guardError=writeGuard(request), begun=false;
+        if (guardError) return mutationResponse(request,"rejected",null,"write_guard",guardError);
+        try { app.beginUndoGroup(label); begun=true; return mutationResponse(request,"completed",callback(),null,"Mutation completed in a single undo group; rollback is not guaranteed."); }
+        catch (mutationError) { return mutationResponse(request,"rejected",null,"mutation_failed",errorText(mutationError)); }
+        finally { if (begun) { try { app.endUndoGroup(); } catch (endError) { log("undo_group_cleanup_error",errorText(endError)); } } }
+    }
+    function createComposition(request) {
+        var p=request.payload, comp;
+        if (!validName(p.name) || !validDimensions(p.width,p.height) || !validDuration(p.duration_seconds) || !finiteNumber(p.frame_rate) || p.frame_rate<=0 || p.frame_rate>1000 || !validColor(p.background_color)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid composition parameters.");
+        return executeMutation(request,"AE-MCP create composition",function(){ comp=app.project.items.addComp(p.name,p.width,p.height,1,p.duration_seconds,p.frame_rate); comp.bgColor=p.background_color; return {composition_id:comp.id,name:comp.name,width:comp.width,height:comp.height,frame_rate:comp.frameRate,duration_seconds:comp.duration}; });
+    }
+    function createTextLayer(request) {
+        var p=request.payload, comp=findComp(p.composition_id), layer;
+        if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
+        if (!validName(p.name) || typeof p.text !== "string" || p.text.length>100000 || (p.position && !(p.position instanceof Array) || p.position && (p.position.length!==2 && p.position.length!==3)) || (p.font_size !== null && typeof p.font_size !== "undefined" && (!finiteNumber(p.font_size) || p.font_size<0.1 || p.font_size>10000))) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid text layer parameters.");
+        return executeMutation(request,"AE-MCP create text layer",function(){ var fontSupported=true; layer=comp.layers.addText(p.text); layer.name=p.name; if(p.position){try{layer.property("ADBE Transform Group").property("ADBE Position").setValue(p.position);}catch(positionError){return {composition_id:comp.id,layer_id:layerIdentifier(layer),font_supported:false,detail:"Layer created but initial position was unavailable."};}} if(p.font_size !== null && typeof p.font_size !== "undefined"){try{var doc=layer.property("ADBE Text Properties").property("ADBE Text Document").value;doc.fontSize=p.font_size;layer.property("ADBE Text Properties").property("ADBE Text Document").setValue(doc);}catch(fontError){fontSupported=false;}} return {composition_id:comp.id,layer_id:layerIdentifier(layer),name:layer.name,text:p.text,font_supported:fontSupported}; });
+    }
+    function createSolidLayer(request) {
+        var p=request.payload, comp=findComp(p.composition_id), layer;
+        if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
+        if (!validName(p.name) || !validDimensions(p.width,p.height) || !validColor(p.color) || !validDuration(p.duration_seconds)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid solid layer parameters.");
+        return executeMutation(request,"AE-MCP create solid layer",function(){layer=comp.layers.addSolid(p.color,p.name,p.width,p.height,1,p.duration_seconds);return {composition_id:comp.id,layer_id:layerIdentifier(layer),name:layer.name,width:p.width,height:p.height,duration_seconds:p.duration_seconds};});
+    }
+    function createNullLayer(request) {
+        var p=request.payload, comp=findComp(p.composition_id), layer;
+        if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
+        if (!validName(p.name) || (p.duration_seconds !== null && typeof p.duration_seconds !== "undefined" && !validDuration(p.duration_seconds))) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid null layer parameters.");
+        return executeMutation(request,"AE-MCP create null layer",function(){layer=(p.duration_seconds !== null && typeof p.duration_seconds !== "undefined") ? comp.layers.addNull(p.duration_seconds) : comp.layers.addNull();layer.name=p.name;return {composition_id:comp.id,layer_id:layerIdentifier(layer),name:layer.name};});
+    }
+    function renameLayer(request) {
+        var p=request.payload, comp=findComp(p.composition_id), layer;
+        if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
+        layer=findLayer(comp,p.layer_id); if(!layer) return mutationResponse(request,"rejected",null,"invalid_layer_id","Layer ID was not found in the composition.");
+        if (!validName(p.new_name)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid layer name.");
+        return executeMutation(request,"AE-MCP rename layer",function(){var oldName=layer.name;layer.name=p.new_name;return {composition_id:comp.id,layer_id:layerIdentifier(layer),old_name:oldName,new_name:layer.name};});
+    }
+    function deleteLayer(request) {
+        var p=request.payload, comp=findComp(p.composition_id), layer;
+        if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
+        layer=findLayer(comp,p.layer_id); if(!layer) return mutationResponse(request,"rejected",null,"invalid_layer_id","Layer ID was not found in the composition.");
+        if (p.confirmation !== "DELETE_LAYER") return mutationResponse(request,"rejected",null,"delete_confirmation_required","Delete requires confirmation=DELETE_LAYER.");
+        if (layer.name !== p.expected_name) return mutationResponse(request,"rejected",null,"target_mismatch","Layer name no longer matches expected_name.");
+        return executeMutation(request,"AE-MCP delete layer",function(){var oldName=layer.name, oldId=layerIdentifier(layer);layer.remove();return {composition_id:comp.id,layer_id:oldId,deleted_name:oldName};});
+    }
     function response(request, outcome, data, code, detail) {
         return {protocol_version:2,request_id:request.request_id,runtime_generation:generation,operation:request.operation,outcome:outcome,data:data,error_code:code,detail:detail,host_received_unix_ms:request._host_received_unix_ms || null,host_completed_unix_ms:new Date().getTime()};
     }
@@ -159,6 +216,12 @@
         if (request.runtime_generation && request.runtime_generation !== generation) return response(request, "rejected", null, "stale_generation", "Request belongs to an older AE runtime.");
         if (new Date().getTime() > request.deadline_unix_ms) return response(request, "cancelled_before_execution", null, "deadline", "Request expired before host execution.");
         var snapshot = heartbeat();
+        if (request.operation === "create_composition") return createComposition(request);
+        if (request.operation === "create_text_layer") return createTextLayer(request);
+        if (request.operation === "create_solid_layer") return createSolidLayer(request);
+        if (request.operation === "create_null_layer") return createNullLayer(request);
+        if (request.operation === "rename_layer") return renameLayer(request);
+        if (request.operation === "delete_layer") return deleteLayer(request);
         if (request.operation === "get_application_info") return response(request, "completed", {runtime_generation:generation,app_version:app.version}, null, "Read-only application metadata.");
         if (request.operation === "get_project_info") return response(request, "completed", snapshot.project || {open:false,name:null,path:null,dirty:null,item_count:null,detail:"No project is open."}, null, "Read-only project metadata.");
         if (request.operation === "list_compositions") return response(request, "completed", {project_open:snapshot.project ? snapshot.project.open : false,compositions:snapshot.compositions,truncated:false,detail:"Read-only composition metadata."}, null, "Read-only composition metadata.");
