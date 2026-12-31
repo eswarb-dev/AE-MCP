@@ -178,6 +178,8 @@ pub struct SelectionInfo {
     pub selected_layers: Vec<LayerSummary>,
     pub selected_project_items: Vec<ProjectItemSummary>,
     pub detail: String,
+    #[serde(default)]
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

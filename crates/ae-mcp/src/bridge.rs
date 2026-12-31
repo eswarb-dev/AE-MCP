@@ -508,6 +508,7 @@ impl FileBridge {
             selected_layers: vec![],
             selected_project_items: vec![],
             detail: "No fresh heartbeat is available.".into(),
+            error_code: Some("bridge_unavailable".into()),
         };
         if self.fresh_heartbeat().await.is_none() {
             return empty;
@@ -521,11 +522,29 @@ impl FileBridge {
             )
             .await
         {
-            r if matches!(r.outcome, Outcome::Completed) => r
-                .data
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or(empty),
-            _ => empty,
+            r if matches!(r.outcome, Outcome::Completed) => match r.data {
+                Some(data) => match serde_json::from_value(data) {
+                    Ok(selection) => selection,
+                    Err(error) => SelectionInfo {
+                        detail: format!("Selection response could not be decoded: {error}"),
+                        error_code: Some("invalid_response".into()),
+                        ..empty
+                    },
+                },
+                None => SelectionInfo {
+                    detail: "Selection response contained no data.".into(),
+                    error_code: Some("invalid_response".into()),
+                    ..empty
+                },
+            },
+            r => SelectionInfo {
+                detail: format!(
+                    "Selection unavailable: mailbox status {:?}: {}",
+                    r.outcome, r.detail
+                ),
+                error_code: r.error_code,
+                ..empty
+            },
         }
     }
 }
@@ -968,6 +987,43 @@ mod tests {
                 "missing lifecycle marker: {marker}"
             );
         }
+    }
+
+    #[test]
+    fn empty_selection_is_distinct_from_unavailable_selection() {
+        let host_empty = SelectionInfo {
+            active_composition_id: None,
+            selected_layers: vec![],
+            selected_project_items: vec![],
+            detail: "Read-only selection metadata.".into(),
+            error_code: None,
+        };
+        let unavailable = SelectionInfo {
+            active_composition_id: None,
+            selected_layers: vec![],
+            selected_project_items: vec![],
+            detail: "No fresh heartbeat is available.".into(),
+            error_code: Some("bridge_unavailable".into()),
+        };
+        let host_json = serde_json::to_value(host_empty).unwrap();
+        let unavailable_json = serde_json::to_value(unavailable).unwrap();
+        assert_eq!(host_json["active_composition_id"], serde_json::Value::Null);
+        assert_eq!(host_json["error_code"], serde_json::Value::Null);
+        assert_eq!(unavailable_json["error_code"], "bridge_unavailable");
+    }
+
+    #[test]
+    fn selection_handler_serializes_explicit_empty_and_error_fields() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bridge/extendscript/ae-mcp-startup.jsx"
+        ));
+        assert!(source.contains("active_composition_id:active?active.id:null"));
+        assert!(source.contains("selected_layers:selectedLayers"));
+        assert!(source.contains("selected_project_items:selectedItems"));
+        assert!(source.contains("error_code:null"));
+        assert!(source.contains("resolvedIndex=0"));
+        assert!(source.contains("resolvedType=\"item\""));
     }
 
     #[test]
