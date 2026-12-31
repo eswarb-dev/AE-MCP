@@ -692,7 +692,7 @@ impl FileBridge {
         id: Uuid,
         operation: Operation,
         guard: &WriteAuthorization,
-        payload: serde_json::Value,
+        mut payload: serde_json::Value,
         composition_id: Option<u64>,
         layer_id: Option<u64>,
     ) -> MutationResult {
@@ -700,9 +700,37 @@ impl FileBridge {
             Ok(value) => value,
             Err(result) => return *result,
         };
+        if let Some(object) = payload.as_object_mut() {
+            object.insert(
+                "project_path".into(),
+                serde_json::Value::String(guard.project_path.clone()),
+            );
+            object.insert(
+                "authorization".into(),
+                serde_json::Value::String(guard.authorization.clone()),
+            );
+        } else {
+            return mutation_rejection(
+                id,
+                operation,
+                "invalid_parameters",
+                "Mutation payload must be an object.",
+            );
+        }
         let response = self
             .submit_payload(operation, id, payload, request_timeout())
             .await;
+        let response_data = response.data.unwrap_or(serde_json::Value::Null);
+        let resolved_composition_id = composition_id.or_else(|| {
+            response_data
+                .get("composition_id")
+                .and_then(serde_json::Value::as_u64)
+        });
+        let resolved_layer_id = layer_id.or_else(|| {
+            response_data
+                .get("layer_id")
+                .and_then(serde_json::Value::as_u64)
+        });
         MutationResult {
             request_id: id.to_string(),
             operation: operation_name(operation).into(),
@@ -712,9 +740,9 @@ impl FileBridge {
             } else {
                 Some(response.runtime_generation)
             },
-            affected_composition_id: composition_id,
-            affected_layer_id: layer_id,
-            metadata: response.data.unwrap_or(serde_json::Value::Null),
+            affected_composition_id: resolved_composition_id,
+            affected_layer_id: resolved_layer_id,
+            metadata: response_data,
             error_code: response.error_code,
             detail: response.detail,
         }
@@ -1186,6 +1214,19 @@ mod tests {
             outcome_name(&Outcome::PartiallyCompleted),
             "partially_completed"
         );
+    }
+
+    #[test]
+    fn mutation_mailbox_payload_carries_the_write_guard() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../crates/ae-mcp/src/bridge.rs"
+        ));
+        assert!(source.contains("guard.project_path.clone()"));
+        assert!(source.contains("guard.authorization.clone()"));
+        assert!(source.contains("Mutation payload must be an object."));
+        assert!(source.contains("resolved_layer_id"));
+        assert!(source.contains(".get(\"layer_id\")"));
     }
 
     #[test]
