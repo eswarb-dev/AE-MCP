@@ -72,5 +72,5 @@ Repository-local identity: `eswarb-dev <eswarbalu28@gmail.com>`.
 
 Required commit message: `fix: resolve legacy ExtendScript compatibility and certify AE bridge`.
 
-The checkpoint SHA is recorded after the final commit.
+Phase 3.1 checkpoint SHA: `731769809043ab7ad990347fc1be46b84aa0fd80`. A final documentation-only update records this SHA; the working tree is clean afterward.
 
