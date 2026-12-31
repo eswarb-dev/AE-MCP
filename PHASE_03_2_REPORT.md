@@ -72,5 +72,5 @@ Phase 4 is not ready for live-dependent work. It requires a fresh heartbeat, run
 
 Repository-local identity: `eswarb-dev <eswarbalu28@gmail.com>`.
 
-The checkpoint commit uses an accurate compatibility/certification message and its SHA is recorded after validation.
+Phase 3.2 checkpoint SHA: `9931855af9e92f583200cdf85b6eadf20a32364e`. The working tree is clean after the checkpoint.
 
