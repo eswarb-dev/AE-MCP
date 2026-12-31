@@ -708,6 +708,48 @@ mod tests {
     }
 
     #[test]
+    fn read_only_dispatch_allowlist_excludes_mutation_entrypoints() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bridge/extendscript/ae-mcp-startup.jsx"
+        ));
+        for forbidden in [
+            "addComp",
+            "layers.add",
+            "app.newProject",
+            "app.open",
+            "app.executeCommand",
+            "app.project.save",
+            "project.close",
+            "importFile",
+            "renderQueue",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "forbidden mutation entrypoint found: {forbidden}"
+            );
+        }
+        for operation in [
+            Operation::GetApplicationInfo,
+            Operation::GetProjectInfo,
+            Operation::ListCompositions,
+            Operation::GetCompositionInfo,
+            Operation::ListLayers,
+            Operation::GetLayerInfo,
+            Operation::GetLayerTransform,
+            Operation::ListProjectItems,
+            Operation::GetSelection,
+        ] {
+            let encoded = serde_json::to_string(&operation).unwrap();
+            assert!(
+                !encoded.contains("add")
+                    && !encoded.contains("save")
+                    && !encoded.contains("render")
+            );
+        }
+    }
+
+    #[test]
     fn duplicate_names_are_not_identifiers() {
         let a = LayerSummary {
             id: 11,
