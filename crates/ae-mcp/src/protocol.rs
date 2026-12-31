@@ -24,6 +24,11 @@ pub enum Operation {
     CreateNullLayer,
     RenameLayer,
     DeleteLayer,
+    UpdateCompositionSettings,
+    SetLayerTiming,
+    SetLayerTransform,
+    SetKeyframes,
+    GetPropertyKeyframes,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,6 +162,91 @@ pub struct DeleteLayerInput {
     pub expected_index: u32,
     pub expected_source_type: String,
     pub expected_source_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct UpdateCompositionSettingsInput {
+    #[serde(flatten)]
+    pub guard: WriteAuthorization,
+    pub composition_id: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_seconds: Option<f64>,
+    pub frame_rate: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LayerTargetInput {
+    #[serde(flatten)]
+    pub guard: WriteAuthorization,
+    pub composition_id: u64,
+    pub layer_id: u64,
+    pub expected_name: String,
+    pub expected_index: u32,
+    pub expected_source_type: String,
+    pub expected_source_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SetLayerTimingInput {
+    #[serde(flatten)]
+    pub target: LayerTargetInput,
+    pub in_point_seconds: Option<f64>,
+    pub out_point_seconds: Option<f64>,
+    pub start_time_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SetLayerTransformInput {
+    #[serde(flatten)]
+    pub target: LayerTargetInput,
+    pub is_3d: bool,
+    pub position: Option<Vec<f64>>,
+    pub scale: Option<Vec<f64>>,
+    pub rotation: Option<f64>,
+    pub opacity: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct KeyframeInput {
+    pub time_seconds: f64,
+    pub value: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SetKeyframesInput {
+    #[serde(flatten)]
+    pub target: LayerTargetInput,
+    pub property: String,
+    pub is_3d: bool,
+    pub keyframes: Vec<KeyframeInput>,
+    pub interpolation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GetPropertyKeyframesInput {
+    pub composition_id: u64,
+    pub layer_id: u64,
+    pub property: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PropertyKeyframe {
+    pub time_seconds: f64,
+    pub value: serde_json::Value,
+    pub in_interpolation: String,
+    pub out_interpolation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PropertyKeyframes {
+    pub found: bool,
+    pub error_code: Option<String>,
+    pub detail: String,
+    pub composition_id: Option<u64>,
+    pub layer_id: Option<u64>,
+    pub property: String,
+    pub keyframes: Vec<PropertyKeyframe>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

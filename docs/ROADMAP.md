@@ -10,5 +10,7 @@ Phase 4: measured low-latency mailbox scheduling and live inspection certificati
 
 Phase 5: controlled composition/layer creation and rename/delete tools with disabled-by-default write authorization, project identity protection, typed validation, and no arbitrary JSX. Live writes require an owner-authorized disposable project and are separate from read-only certification.
 
-Later phases may address composition editing, animation, rendering, and remote connectivity. They are deliberately out of scope here.
+Phase 6: controlled composition settings, layer timing, allowlisted transforms, bounded numeric keyframes, and read-only keyframe inspection. All edits remain typed, project-gated, and non-replayable after uncertainty.
+
+Later phases may address rendering and remote connectivity. They remain deliberately out of scope here; expressions, arbitrary JSX, unrestricted properties, and autonomous editing are not planned as Phase 6 capabilities.
 

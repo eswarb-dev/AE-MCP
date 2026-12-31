@@ -3,11 +3,12 @@ use crate::{
     protocol::{
         ApplicationInfo, CompositionDetail, CompositionInput, CompositionList,
         CompositionPageInput, ConnectionStatus, CreateCompositionInput, CreateNullLayerInput,
-        CreateSolidLayerInput, CreateTextLayerInput, DeleteLayerInput, Heartbeat, LayerDetail,
-        LayerInput, LayerPage, LayerTransform, MAX_COMPOSITIONS, MAX_ENVELOPE_BYTES,
-        MutationResult, Operation, Outcome, PROTOCOL_VERSION, PageInput, ProjectInfo,
-        ProjectItemPage, RenameLayerInput, RequestEnvelope, ResponseEnvelope, SelectionInfo,
-        TransformValue, WriteAuthorization,
+        CreateSolidLayerInput, CreateTextLayerInput, DeleteLayerInput, GetPropertyKeyframesInput,
+        Heartbeat, LayerDetail, LayerInput, LayerPage, LayerTransform, MAX_COMPOSITIONS,
+        MAX_ENVELOPE_BYTES, MutationResult, Operation, Outcome, PROTOCOL_VERSION, PageInput,
+        ProjectInfo, ProjectItemPage, PropertyKeyframes, RenameLayerInput, RequestEnvelope,
+        ResponseEnvelope, SelectionInfo, SetKeyframesInput, SetLayerTimingInput,
+        SetLayerTransformInput, TransformValue, UpdateCompositionSettingsInput, WriteAuthorization,
     },
 };
 use anyhow::Result;
@@ -690,6 +691,171 @@ impl FileBridge {
         .await
     }
 
+    pub async fn update_composition_settings(
+        &self,
+        input: UpdateCompositionSettingsInput,
+    ) -> MutationResult {
+        let operation = Operation::UpdateCompositionSettings;
+        let id = Uuid::new_v4();
+        if let Some(detail) = validate_composition_settings(&input) {
+            return mutation_rejection(id, operation, "invalid_parameters", &detail);
+        }
+        self.submit_mutation(
+            id,
+            operation,
+            &input.guard,
+            serde_json::json!({
+                "composition_id": input.composition_id,
+                "width": input.width,
+                "height": input.height,
+                "duration_seconds": input.duration_seconds,
+                "frame_rate": input.frame_rate,
+            }),
+            Some(input.composition_id),
+            None,
+        )
+        .await
+    }
+
+    pub async fn set_layer_timing(&self, input: SetLayerTimingInput) -> MutationResult {
+        let operation = Operation::SetLayerTiming;
+        let id = Uuid::new_v4();
+        if let Some(detail) =
+            validate_layer_target(&input.target).or_else(|| validate_layer_timing(&input))
+        {
+            return mutation_rejection(id, operation, "invalid_parameters", &detail);
+        }
+        self.submit_mutation(
+            id,
+            operation,
+            &input.target.guard,
+            serde_json::json!({
+                "composition_id": input.target.composition_id,
+                "layer_id": input.target.layer_id,
+                "expected_name": input.target.expected_name,
+                "expected_index": input.target.expected_index,
+                "expected_source_type": input.target.expected_source_type,
+                "expected_source_name": input.target.expected_source_name,
+                "in_point_seconds": input.in_point_seconds,
+                "out_point_seconds": input.out_point_seconds,
+                "start_time_seconds": input.start_time_seconds,
+            }),
+            Some(input.target.composition_id),
+            Some(input.target.layer_id),
+        )
+        .await
+    }
+
+    pub async fn set_layer_transform(&self, input: SetLayerTransformInput) -> MutationResult {
+        let operation = Operation::SetLayerTransform;
+        let id = Uuid::new_v4();
+        if let Some(detail) =
+            validate_layer_target(&input.target).or_else(|| validate_transform_input(&input))
+        {
+            return mutation_rejection(id, operation, "invalid_parameters", &detail);
+        }
+        self.submit_mutation(
+            id,
+            operation,
+            &input.target.guard,
+            serde_json::json!({
+                "composition_id": input.target.composition_id,
+                "layer_id": input.target.layer_id,
+                "expected_name": input.target.expected_name,
+                "expected_index": input.target.expected_index,
+                "expected_source_type": input.target.expected_source_type,
+                "expected_source_name": input.target.expected_source_name,
+                "is_3d": input.is_3d,
+                "position": input.position,
+                "scale": input.scale,
+                "rotation": input.rotation,
+                "opacity": input.opacity,
+            }),
+            Some(input.target.composition_id),
+            Some(input.target.layer_id),
+        )
+        .await
+    }
+
+    pub async fn set_keyframes(&self, input: SetKeyframesInput) -> MutationResult {
+        let operation = Operation::SetKeyframes;
+        let id = Uuid::new_v4();
+        if let Some(detail) =
+            validate_layer_target(&input.target).or_else(|| validate_keyframe_input(&input))
+        {
+            return mutation_rejection(id, operation, "invalid_parameters", &detail);
+        }
+        self.submit_mutation(
+            id,
+            operation,
+            &input.target.guard,
+            serde_json::json!({
+                "composition_id": input.target.composition_id,
+                "layer_id": input.target.layer_id,
+                "expected_name": input.target.expected_name,
+                "expected_index": input.target.expected_index,
+                "expected_source_type": input.target.expected_source_type,
+                "expected_source_name": input.target.expected_source_name,
+                "property": input.property,
+                "is_3d": input.is_3d,
+                "keyframes": input.keyframes,
+                "interpolation": input.interpolation,
+            }),
+            Some(input.target.composition_id),
+            Some(input.target.layer_id),
+        )
+        .await
+    }
+
+    pub async fn property_keyframes(&self, input: GetPropertyKeyframesInput) -> PropertyKeyframes {
+        let empty = PropertyKeyframes {
+            found: false,
+            error_code: Some("bridge_unavailable".into()),
+            detail: "No fresh heartbeat is available.".into(),
+            composition_id: None,
+            layer_id: None,
+            property: input.property.clone(),
+            keyframes: vec![],
+        };
+        if !valid_property(&input.property) {
+            return PropertyKeyframes {
+                error_code: Some("unsupported_property".into()),
+                detail: "Property is not in the transform allowlist.".into(),
+                ..empty
+            };
+        }
+        if self.fresh_heartbeat().await.is_none() {
+            return empty;
+        }
+        match self
+            .submit_payload(
+                Operation::GetPropertyKeyframes,
+                Uuid::new_v4(),
+                serde_json::json!({
+                    "composition_id": input.composition_id,
+                    "layer_id": input.layer_id,
+                    "property": input.property,
+                }),
+                request_timeout(),
+            )
+            .await
+        {
+            response if matches!(response.outcome, Outcome::Completed) => response
+                .data
+                .and_then(|data| serde_json::from_value(data).ok())
+                .unwrap_or(PropertyKeyframes {
+                    error_code: Some("invalid_response".into()),
+                    detail: "Bridge returned an invalid keyframe response.".into(),
+                    ..empty
+                }),
+            response => PropertyKeyframes {
+                error_code: response.error_code,
+                detail: response.detail,
+                ..empty
+            },
+        }
+    }
+
     async fn submit_mutation(
         &self,
         id: Uuid,
@@ -878,6 +1044,11 @@ fn operation_name(operation: Operation) -> &'static str {
         Operation::CreateNullLayer => "create_null_layer",
         Operation::RenameLayer => "rename_layer",
         Operation::DeleteLayer => "delete_layer",
+        Operation::UpdateCompositionSettings => "update_composition_settings",
+        Operation::SetLayerTiming => "set_layer_timing",
+        Operation::SetLayerTransform => "set_layer_transform",
+        Operation::SetKeyframes => "set_keyframes",
+        Operation::GetPropertyKeyframes => "get_property_keyframes",
     }
 }
 
@@ -944,6 +1115,173 @@ fn validate_source_type(source_type: &str) -> Option<String> {
         "none" | "source" | "footage" | "composition" | "unsupported" => None,
         _ => Some("expected_source_type is not supported.".into()),
     }
+}
+
+fn validate_composition_settings(input: &UpdateCompositionSettingsInput) -> Option<String> {
+    if input.width.is_none()
+        && input.height.is_none()
+        && input.duration_seconds.is_none()
+        && input.frame_rate.is_none()
+    {
+        return Some("At least one composition setting must be provided.".into());
+    }
+    if input
+        .width
+        .is_some_and(|value| !(1..=32_768).contains(&value))
+        || input
+            .height
+            .is_some_and(|value| !(1..=32_768).contains(&value))
+    {
+        return Some("Composition dimensions must be between 1 and 32768.".into());
+    }
+    if input
+        .duration_seconds
+        .is_some_and(|value| !value.is_finite() || !(0.001..=86_400.0).contains(&value))
+    {
+        return Some("Duration must be finite and between 0.001 and 86400 seconds.".into());
+    }
+    if input
+        .frame_rate
+        .is_some_and(|value| !value.is_finite() || !(0.001..=1000.0).contains(&value))
+    {
+        return Some("Frame rate must be finite and between 0.001 and 1000.".into());
+    }
+    None
+}
+
+fn validate_layer_target(target: &crate::protocol::LayerTargetInput) -> Option<String> {
+    validate_name(&target.expected_name)
+        .or_else(|| validate_source_type(&target.expected_source_type))
+        .or_else(|| {
+            (target.composition_id == 0).then_some("composition_id must be positive.".into())
+        })
+        .or_else(|| (target.layer_id == 0).then_some("layer_id must be positive.".into()))
+        .or_else(|| {
+            (target.expected_index == 0).then_some("expected_index must be positive.".into())
+        })
+}
+
+fn validate_layer_timing(input: &SetLayerTimingInput) -> Option<String> {
+    if input.in_point_seconds.is_none()
+        && input.out_point_seconds.is_none()
+        && input.start_time_seconds.is_none()
+    {
+        return Some("At least one layer timing value must be provided.".into());
+    }
+    for value in [
+        input.in_point_seconds,
+        input.out_point_seconds,
+        input.start_time_seconds,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !value.is_finite() || !(-86_400.0..=86_400.0).contains(&value) {
+            return Some("Layer timing values must be finite and bounded.".into());
+        }
+    }
+    if let (Some(in_point), Some(out_point)) = (input.in_point_seconds, input.out_point_seconds)
+        && in_point >= out_point
+    {
+        return Some("in_point_seconds must be less than out_point_seconds.".into());
+    }
+    None
+}
+
+fn validate_vector(value: &[f64], dimensions: usize, label: &str) -> Option<String> {
+    if value.len() != dimensions || value.iter().any(|item| !item.is_finite()) {
+        Some(format!(
+            "{label} must contain exactly {dimensions} finite values."
+        ))
+    } else {
+        None
+    }
+}
+
+fn validate_transform_input(input: &SetLayerTransformInput) -> Option<String> {
+    if input.position.is_none()
+        && input.scale.is_none()
+        && input.rotation.is_none()
+        && input.opacity.is_none()
+    {
+        return Some("At least one transform value must be provided.".into());
+    }
+    let dimensions = if input.is_3d { 3 } else { 2 };
+    input
+        .position
+        .as_deref()
+        .and_then(|value| validate_vector(value, dimensions, "position"))
+        .or_else(|| {
+            input
+                .scale
+                .as_deref()
+                .and_then(|value| validate_vector(value, dimensions, "scale"))
+        })
+        .or_else(|| {
+            input
+                .rotation
+                .and_then(|value| (!value.is_finite()).then_some("rotation must be finite.".into()))
+        })
+        .or_else(|| {
+            input.opacity.and_then(|value| {
+                (!value.is_finite() || !(0.0..=100.0).contains(&value))
+                    .then_some("opacity must be finite and between 0 and 100.".into())
+            })
+        })
+}
+
+fn valid_property(property: &str) -> bool {
+    matches!(property, "position" | "scale" | "rotation" | "opacity")
+}
+
+fn keyframe_value(value: &serde_json::Value, property: &str, is_3d: bool) -> Option<String> {
+    let dimensions = if is_3d { 3 } else { 2 };
+    match property {
+        "position" | "scale" => value.as_array().and_then(|items| {
+            if items.len() != dimensions || items.iter().any(|item| !item.is_number()) {
+                Some(format!(
+                    "{property} keyframe values must have {dimensions} numeric components."
+                ))
+            } else {
+                None
+            }
+        }),
+        "rotation" => {
+            (!value.is_number()).then_some("rotation keyframes require numeric values.".into())
+        }
+        "opacity" => value.as_f64().and_then(|number| {
+            (!number.is_finite() || !(0.0..=100.0).contains(&number))
+                .then_some("opacity keyframes must be between 0 and 100.".into())
+        }),
+        _ => Some("Property is not in the transform allowlist.".into()),
+    }
+}
+
+fn validate_keyframe_input(input: &SetKeyframesInput) -> Option<String> {
+    if !valid_property(&input.property) {
+        return Some("Property is not in the transform allowlist.".into());
+    }
+    if !matches!(input.interpolation.as_str(), "linear" | "hold") {
+        return Some("Interpolation must be linear or hold.".into());
+    }
+    if input.keyframes.is_empty() || input.keyframes.len() > 100 {
+        return Some("Keyframe count must be between 1 and 100.".into());
+    }
+    let mut previous = None;
+    for keyframe in &input.keyframes {
+        if !keyframe.time_seconds.is_finite() || !(0.0..=86_400.0).contains(&keyframe.time_seconds)
+        {
+            return Some("Keyframe times must be finite and bounded.".into());
+        }
+        if previous.is_some_and(|time| keyframe.time_seconds <= time) {
+            return Some("Keyframe times must be strictly increasing.".into());
+        }
+        if let Some(detail) = keyframe_value(&keyframe.value, &input.property, input.is_3d) {
+            return Some(detail);
+        }
+        previous = Some(keyframe.time_seconds);
+    }
+    None
 }
 
 fn is_layer_mutation(operation: Operation) -> bool {
@@ -1114,7 +1452,9 @@ async fn read_json<T: serde::de::DeserializeOwned>(path: &Path, max: usize) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{CompositionInfo, LayerSummary, ProjectInfo};
+    use crate::protocol::{
+        CompositionInfo, KeyframeInput, LayerSummary, LayerTargetInput, ProjectInfo,
+    };
 
     fn test_bridge(name: &str) -> FileBridge {
         let root = std::env::temp_dir().join(format!("ae-mcp-phase2-{name}-{}", Uuid::new_v4()));
@@ -1222,6 +1562,68 @@ mod tests {
     }
 
     #[test]
+    fn phase6_validation_rejects_invalid_timing_transform_and_keyframes() {
+        let guard = WriteAuthorization {
+            project_path: r"D:\AE Projects\disposable.aep".into(),
+            authorization: "AE_MCP_WRITE_AUTHORIZED".into(),
+        };
+        let target = LayerTargetInput {
+            guard,
+            composition_id: 1,
+            layer_id: 2,
+            expected_name: "Layer".into(),
+            expected_index: 1,
+            expected_source_type: "none".into(),
+            expected_source_name: None,
+        };
+        let invalid_settings = UpdateCompositionSettingsInput {
+            guard: WriteAuthorization {
+                project_path: r"D:\AE Projects\disposable.aep".into(),
+                authorization: "AE_MCP_WRITE_AUTHORIZED".into(),
+            },
+            composition_id: 1,
+            width: Some(0),
+            height: None,
+            duration_seconds: None,
+            frame_rate: None,
+        };
+        assert!(validate_composition_settings(&invalid_settings).is_some());
+        let invalid_timing = SetLayerTimingInput {
+            target: target.clone(),
+            in_point_seconds: Some(2.0),
+            out_point_seconds: Some(1.0),
+            start_time_seconds: None,
+        };
+        assert!(validate_layer_timing(&invalid_timing).is_some());
+        let invalid_transform = SetLayerTransformInput {
+            target: target.clone(),
+            is_3d: false,
+            position: Some(vec![1.0, 2.0, 3.0]),
+            scale: None,
+            rotation: None,
+            opacity: None,
+        };
+        assert!(validate_transform_input(&invalid_transform).is_some());
+        let invalid_keyframes = SetKeyframesInput {
+            target,
+            property: "position".into(),
+            is_3d: false,
+            keyframes: vec![
+                KeyframeInput {
+                    time_seconds: 1.0,
+                    value: serde_json::json!([0.0, 0.0]),
+                },
+                KeyframeInput {
+                    time_seconds: 1.0,
+                    value: serde_json::json!([10.0, 10.0]),
+                },
+            ],
+            interpolation: "linear".into(),
+        };
+        assert!(validate_keyframe_input(&invalid_keyframes).is_some());
+    }
+
+    #[test]
     fn delete_requires_confirmation_and_expected_target_metadata() {
         let result = mutation_rejection(
             Uuid::new_v4(),
@@ -1268,6 +1670,12 @@ mod tests {
             "findMutationLayer",
             "nameCount!==1",
             "candidate.index===expectedIndex",
+            "updateCompositionSettings",
+            "setLayerTiming",
+            "setLayerTransform",
+            "setKeyframes",
+            "getPropertyKeyframes",
+            "KeyframeInterpolationType",
         ] {
             assert!(
                 source.contains(marker),

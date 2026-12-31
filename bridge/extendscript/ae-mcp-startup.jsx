@@ -165,7 +165,7 @@
     function validColor(value) { return value instanceof Array && value.length === 3 && finiteNumber(value[0]) && finiteNumber(value[1]) && finiteNumber(value[2]) && value[0]>=0 && value[0]<=1 && value[1]>=0 && value[1]<=1 && value[2]>=0 && value[2]<=1; }
     function validDuration(value) { return finiteNumber(value) && value >= 0.001 && value <= 86400; }
     function validDimensions(width, height) { return finiteNumber(width) && finiteNumber(height) && width >= 1 && width <= 32768 && height >= 1 && height <= 32768; }
-    function isMutationOperation(operation) { return operation === "create_composition" || operation === "create_text_layer" || operation === "create_solid_layer" || operation === "create_null_layer" || operation === "rename_layer" || operation === "delete_layer"; }
+    function isMutationOperation(operation) { return operation === "create_composition" || operation === "create_text_layer" || operation === "create_solid_layer" || operation === "create_null_layer" || operation === "rename_layer" || operation === "delete_layer" || operation === "update_composition_settings" || operation === "set_layer_timing" || operation === "set_layer_transform" || operation === "set_keyframes"; }
     function executionFile(request) { return File(executions.fsName + "/" + request.request_id + ".json"); }
     function mutationStep(request, step) { if (!request._completed_steps) request._completed_steps=[]; request._completed_steps.push(step); }
     function executionMarker(request, state, result) { return {request_id:request.request_id,runtime_generation:generation,operation:request.operation,state:state,response:result}; }
@@ -218,6 +218,85 @@
         if (!validName(p.name) || (p.duration_seconds !== null && typeof p.duration_seconds !== "undefined" && !validDuration(p.duration_seconds))) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid null layer parameters.");
         return executeMutation(request,"AE-MCP create null layer",function(){layer=(p.duration_seconds !== null && typeof p.duration_seconds !== "undefined") ? comp.layers.addNull(p.duration_seconds) : comp.layers.addNull();mutationStep(request,"null_layer_created");layer.name=p.name;mutationStep(request,"null_layer_renamed");return {composition_id:comp.id,layer_id:layerIdentifier(layer),name:layer.name};});
     }
+    function mutationTarget(request) {
+        var p=request.payload, comp=findComp(p.composition_id), layer;
+        if (!comp) return {error:mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.")};
+        layer=findMutationLayer(comp,p.layer_id,p.expected_name,p.expected_index,p.expected_source_type,p.expected_source_name);
+        if (!layer) return {error:mutationResponse(request,"rejected",null,"ambiguous_layer_target","Layer target identity could not be established uniquely from current ID, index, name, and source metadata.")};
+        return {comp:comp,layer:layer};
+    }
+    function propertyForLayer(layer, property) {
+        var group=layer.property("ADBE Transform Group");
+        if (!group) return null;
+        if (property === "position") return group.property("ADBE Position");
+        if (property === "scale") return group.property("ADBE Scale");
+        if (property === "rotation") return group.property("ADBE Rotate Z") || group.property("ADBE Rotation");
+        if (property === "opacity") return group.property("ADBE Opacity");
+        return null;
+    }
+    function validProperty(property) { return property === "position" || property === "scale" || property === "rotation" || property === "opacity"; }
+    function expectedDimensions(request) { return request.payload.is_3d ? 3 : 2; }
+    function validatePropertyValue(property, value, dimensions) {
+        var i;
+        if (property === "position" || property === "scale") { if (!(value instanceof Array) || value.length !== dimensions) return false; for(i=0;i<value.length;i++) if(!finiteNumber(value[i])) return false; return true; }
+        if (property === "opacity") return finiteNumber(value) && value>=0 && value<=100;
+        return finiteNumber(value);
+    }
+    function updateCompositionSettings(request) {
+        var p=request.payload, comp=findComp(p.composition_id), changed=false;
+        if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
+        if (p.width !== null && typeof p.width !== "undefined") { if(p.width<1 || p.width>32768) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid width."); changed=true; }
+        if (p.height !== null && typeof p.height !== "undefined") { if(p.height<1 || p.height>32768) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid height."); changed=true; }
+        if (p.duration_seconds !== null && typeof p.duration_seconds !== "undefined") { if(!validDuration(p.duration_seconds)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid duration."); changed=true; }
+        if (p.frame_rate !== null && typeof p.frame_rate !== "undefined") { if(!finiteNumber(p.frame_rate) || p.frame_rate<=0 || p.frame_rate>1000) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid frame rate."); changed=true; }
+        if (!changed) return mutationResponse(request,"rejected",null,"invalid_parameters","At least one composition setting is required.");
+        return executeMutation(request,"AE-MCP update composition settings",function(){if(p.width!==null&&typeof p.width!=="undefined"){comp.width=p.width;mutationStep(request,"width_applied");}if(p.height!==null&&typeof p.height!=="undefined"){comp.height=p.height;mutationStep(request,"height_applied");}if(p.duration_seconds!==null&&typeof p.duration_seconds!=="undefined"){comp.duration=p.duration_seconds;mutationStep(request,"duration_applied");}if(p.frame_rate!==null&&typeof p.frame_rate!=="undefined"){comp.frameRate=p.frame_rate;mutationStep(request,"frame_rate_applied");}return {composition_id:comp.id,width:comp.width,height:comp.height,duration_seconds:comp.duration,frame_rate:comp.frameRate};});
+    }
+    function setLayerTiming(request) {
+        var p=request.payload, target=mutationTarget(request), layer, comp;
+        if (target.error) return target.error;
+        layer=target.layer;comp=target.comp;
+        if (p.in_point_seconds===null&&p.out_point_seconds===null&&p.start_time_seconds===null) return mutationResponse(request,"rejected",null,"invalid_parameters","At least one timing value is required.");
+        if (p.in_point_seconds!==null&&typeof p.in_point_seconds!=="undefined"&&(!finiteNumber(p.in_point_seconds)||p.in_point_seconds<0||p.in_point_seconds>comp.duration)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid in point.");
+        if (p.out_point_seconds!==null&&typeof p.out_point_seconds!=="undefined"&&(!finiteNumber(p.out_point_seconds)||p.out_point_seconds<0||p.out_point_seconds>comp.duration)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid out point.");
+        if (p.in_point_seconds!==null&&p.out_point_seconds!==null&&p.in_point_seconds>=p.out_point_seconds) return mutationResponse(request,"rejected",null,"invalid_parameters","In point must be before out point.");
+        return executeMutation(request,"AE-MCP set layer timing",function(){if(p.start_time_seconds!==null&&typeof p.start_time_seconds!=="undefined"){if(!finiteNumber(p.start_time_seconds)||p.start_time_seconds<-86400||p.start_time_seconds>86400)throw "Invalid start time.";layer.startTime=p.start_time_seconds;mutationStep(request,"start_time_applied");}if(p.in_point_seconds!==null&&typeof p.in_point_seconds!=="undefined"){layer.inPoint=p.in_point_seconds;mutationStep(request,"in_point_applied");}if(p.out_point_seconds!==null&&typeof p.out_point_seconds!=="undefined"){layer.outPoint=p.out_point_seconds;mutationStep(request,"out_point_applied");}return {composition_id:comp.id,layer_id:layerIdentifier(layer),in_point_seconds:layer.inPoint,out_point_seconds:layer.outPoint,start_time_seconds:layer.startTime};});
+    }
+    function setLayerTransform(request) {
+        var p=request.payload,target=mutationTarget(request),layer,comp,dimensions,group,position,scale,rotation,opacity;
+        if (target.error) return target.error;
+        layer=target.layer;comp=target.comp;dimensions=p.is_3d?3:2;
+        if (!!layer.threeDLayer !== !!p.is_3d) return mutationResponse(request,"rejected",null,"transform_dimension_mismatch","Requested 2D/3D mode does not match the current layer.");
+        if (p.position===null&&p.scale===null&&p.rotation===null&&p.opacity===null) return mutationResponse(request,"rejected",null,"invalid_parameters","At least one transform value is required.");
+        if (p.position!==null&&typeof p.position!=="undefined"&&!validatePropertyValue("position",p.position,dimensions)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid position dimensions or values.");
+        if (p.scale!==null&&typeof p.scale!=="undefined"&&!validatePropertyValue("scale",p.scale,dimensions)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid scale dimensions or values.");
+        if (p.rotation!==null&&typeof p.rotation!=="undefined"&&!validatePropertyValue("rotation",p.rotation,1)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid rotation.");
+        if (p.opacity!==null&&typeof p.opacity!=="undefined"&&!validatePropertyValue("opacity",p.opacity,1)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid opacity.");
+        return executeMutation(request,"AE-MCP set layer transform",function(){if(p.position!==null&&typeof p.position!=="undefined"){position=propertyForLayer(layer,"position");if(!position)throw "Position is unsupported.";position.setValue(p.position);mutationStep(request,"position_applied");}if(p.scale!==null&&typeof p.scale!=="undefined"){scale=propertyForLayer(layer,"scale");if(!scale)throw "Scale is unsupported.";scale.setValue(p.scale);mutationStep(request,"scale_applied");}if(p.rotation!==null&&typeof p.rotation!=="undefined"){rotation=propertyForLayer(layer,"rotation");if(!rotation)throw "Rotation is unsupported.";rotation.setValue(p.rotation);mutationStep(request,"rotation_applied");}if(p.opacity!==null&&typeof p.opacity!=="undefined"){opacity=propertyForLayer(layer,"opacity");if(!opacity)throw "Opacity is unsupported.";opacity.setValue(p.opacity);mutationStep(request,"opacity_applied");}return {composition_id:comp.id,layer_id:layerIdentifier(layer),is_3d:!!layer.threeDLayer};});
+    }
+    function keyframeProperty(layer, property) { return propertyForLayer(layer,property); }
+    function setKeyframes(request) {
+        var p=request.payload,target=mutationTarget(request),layer,comp,prop,dimensions,i,kf,index,interp;
+        if (target.error) return target.error;
+        layer=target.layer;comp=target.comp;dimensions=p.is_3d?3:2;
+        if (!validProperty(p.property)) return mutationResponse(request,"rejected",null,"unsupported_property","Property is not in the transform allowlist.");
+        if (p.interpolation!=="linear"&&p.interpolation!=="hold") return mutationResponse(request,"rejected",null,"invalid_parameters","Interpolation must be linear or hold.");
+        if (!(p.keyframes instanceof Array)||p.keyframes.length<1||p.keyframes.length>100) return mutationResponse(request,"rejected",null,"invalid_parameters","Keyframe count must be between 1 and 100.");
+        for(i=0;i<p.keyframes.length;i++){kf=p.keyframes[i];if(!kf||!finiteNumber(kf.time_seconds)||kf.time_seconds<0||kf.time_seconds>86400||(i>0&&kf.time_seconds<=p.keyframes[i-1].time_seconds)||!validatePropertyValue(p.property,kf.value,dimensions))return mutationResponse(request,"rejected",null,"invalid_parameters","Keyframes must be ordered, bounded, and match the property dimensions.");}
+        prop=keyframeProperty(layer,p.property);if(!prop)return mutationResponse(request,"rejected",null,"unsupported_property","Property is unavailable on this layer.");
+        interp=p.interpolation==="hold"?KeyframeInterpolationType.HOLD:KeyframeInterpolationType.LINEAR;
+        return executeMutation(request,"AE-MCP set keyframes",function(){for(i=0;i<p.keyframes.length;i++){kf=p.keyframes[i];prop.setValueAtTime(kf.time_seconds,kf.value);index=prop.nearestKeyIndex(kf.time_seconds);if(prop.setInterpolationTypeAtKey)prop.setInterpolationTypeAtKey(index,interp,interp);mutationStep(request,"keyframe_"+(i+1)+"_applied");}return {composition_id:comp.id,layer_id:layerIdentifier(layer),property:p.property,keyframe_count:p.keyframes.length,interpolation:p.interpolation};});
+    }
+    function interpolationName(value) { try { if(value===KeyframeInterpolationType.HOLD)return "hold"; if(value===KeyframeInterpolationType.LINEAR)return "linear"; } catch(e) {} return "unsupported"; }
+    function getPropertyKeyframes(request) {
+        var p=request.payload,comp=findComp(p.composition_id),layer,prop,count=[],i;
+        if (!validProperty(p.property)) return response(request,"rejected",null,"unsupported_property","Property is not in the transform allowlist.");
+        if (!comp) return response(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
+        layer=findLayer(comp,p.layer_id);if(!layer)return response(request,"rejected",null,"invalid_layer_id","Layer ID was not found in the composition.");
+        prop=keyframeProperty(layer,p.property);if(!prop)return response(request,"rejected",null,"unsupported_property","Property is unavailable on this layer.");
+        try { if(prop.numKeys>100)return response(request,"rejected",null,"keyframe_limit","Keyframe count exceeds the read limit."); for(i=1;i<=prop.numKeys;i++)count.push({time_seconds:prop.keyTime(i),value:prop.keyValue(i),in_interpolation:interpolationName(prop.keyInInterpolationType(i)),out_interpolation:interpolationName(prop.keyOutInterpolationType(i))}); } catch(e) { return response(request,"rejected",null,"property_read_failed",errorText(e)); }
+        return response(request,"completed",{found:true,error_code:null,detail:"Read-only keyframe metadata.",composition_id:comp.id,layer_id:layerIdentifier(layer),property:p.property,keyframes:count},null,"Read-only keyframe metadata.");
+    }
     function renameLayer(request) {
         var p=request.payload, comp=findComp(p.composition_id), layer;
         if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
@@ -251,6 +330,11 @@
         if (request.operation === "create_null_layer") return createNullLayer(request);
         if (request.operation === "rename_layer") return renameLayer(request);
         if (request.operation === "delete_layer") return deleteLayer(request);
+        if (request.operation === "update_composition_settings") return updateCompositionSettings(request);
+        if (request.operation === "set_layer_timing") return setLayerTiming(request);
+        if (request.operation === "set_layer_transform") return setLayerTransform(request);
+        if (request.operation === "set_keyframes") return setKeyframes(request);
+        if (request.operation === "get_property_keyframes") return getPropertyKeyframes(request);
         if (request.operation === "get_application_info") return response(request, "completed", {runtime_generation:generation,app_version:app.version}, null, "Read-only application metadata.");
         if (request.operation === "get_project_info") return response(request, "completed", snapshot.project || {open:false,name:null,path:null,dirty:null,item_count:null,detail:"No project is open."}, null, "Read-only project metadata.");
         if (request.operation === "list_compositions") return response(request, "completed", {project_open:snapshot.project ? snapshot.project.open : false,compositions:snapshot.compositions,truncated:false,detail:"Read-only composition metadata."}, null, "Read-only composition metadata.");

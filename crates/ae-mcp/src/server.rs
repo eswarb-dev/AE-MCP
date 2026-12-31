@@ -215,6 +215,61 @@ impl AeServer {
     ) -> Json<MutationResult> {
         Json(self.bridge.delete_layer(input).await)
     }
+    #[tool(
+        name = "ae_update_composition_settings",
+        description = "Update validated settings of an authorized disposable composition.",
+        annotations(title = "AE update composition settings", read_only_hint = false)
+    )]
+    pub async fn update_composition_settings(
+        &self,
+        Parameters(input): Parameters<UpdateCompositionSettingsInput>,
+    ) -> Json<MutationResult> {
+        Json(self.bridge.update_composition_settings(input).await)
+    }
+    #[tool(
+        name = "ae_set_layer_timing",
+        description = "Set bounded in-point, out-point, or start time for an authorized layer.",
+        annotations(title = "AE set layer timing", read_only_hint = false)
+    )]
+    pub async fn set_layer_timing(
+        &self,
+        Parameters(input): Parameters<SetLayerTimingInput>,
+    ) -> Json<MutationResult> {
+        Json(self.bridge.set_layer_timing(input).await)
+    }
+    #[tool(
+        name = "ae_set_layer_transform",
+        description = "Set allowlisted 2D or 3D transform values for an authorized layer.",
+        annotations(title = "AE set layer transform", read_only_hint = false)
+    )]
+    pub async fn set_layer_transform(
+        &self,
+        Parameters(input): Parameters<SetLayerTransformInput>,
+    ) -> Json<MutationResult> {
+        Json(self.bridge.set_layer_transform(input).await)
+    }
+    #[tool(
+        name = "ae_set_keyframes",
+        description = "Set bounded typed numeric transform keyframes without expressions.",
+        annotations(title = "AE set keyframes", read_only_hint = false)
+    )]
+    pub async fn set_keyframes(
+        &self,
+        Parameters(input): Parameters<SetKeyframesInput>,
+    ) -> Json<MutationResult> {
+        Json(self.bridge.set_keyframes(input).await)
+    }
+    #[tool(
+        name = "ae_get_property_keyframes",
+        description = "Read bounded keyframe metadata for an allowlisted transform property.",
+        annotations(title = "AE get property keyframes", read_only_hint = true)
+    )]
+    pub async fn property_keyframes(
+        &self,
+        Parameters(input): Parameters<GetPropertyKeyframesInput>,
+    ) -> Json<PropertyKeyframes> {
+        Json(self.bridge.property_keyframes(input).await)
+    }
 }
 
 #[cfg(test)]
