@@ -1,7 +1,50 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 pub const MAX_COMPOSITIONS: usize = 100;
+pub const PROTOCOL_VERSION: u32 = 2;
+pub const MAX_ENVELOPE_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    GetApplicationInfo,
+    GetProjectInfo,
+    ListCompositions,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestEnvelope {
+    pub protocol_version: u32,
+    pub request_id: Uuid,
+    pub runtime_generation: Option<String>,
+    pub operation: Operation,
+    pub payload: serde_json::Value,
+    pub deadline_unix_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Completed,
+    Rejected,
+    CancelledBeforeExecution,
+    #[serde(rename = "outcome_unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResponseEnvelope {
+    pub protocol_version: u32,
+    pub request_id: Uuid,
+    pub runtime_generation: String,
+    pub operation: Operation,
+    pub outcome: Outcome,
+    pub data: Option<serde_json::Value>,
+    pub error_code: Option<String>,
+    pub detail: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PingResponse {

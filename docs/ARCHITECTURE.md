@@ -1,8 +1,10 @@
 # Architecture
 
-`MCP client -> rmcp stdio -> tool router/schema validation -> read-only bridge adapter -> atomic heartbeat mailbox -> ExtendScript startup runtime -> After Effects`.
+`MCP client -> rmcp stdio -> tool router/schema validation -> bounded single-flight scheduler -> versioned request mailbox -> ExtendScript startup runtime -> atomic response mailbox -> After Effects`.
 
-The Rust process is persistent and the bridge boundary is single-instance by design. The current Phase 1 read surface reads one bounded JSON heartbeat, rejects files above 1 MiB, requires a heartbeat no older than two seconds, and caps compositions at 100. Process detection is diagnostic only. A fresh generation ID and timestamp distinguish a live runtime from a stale file.
+The Rust process is persistent and the bridge boundary is single-instance by design. Requests contain protocol version 2, UUID request IDs, an allowlisted typed operation, a runtime generation, a deadline, and a bounded payload. Results are correlated by UUID and generation, published atomically, retained in a bounded in-memory cache, and never automatically replayed after uncertainty. One host request may execute at a time. Heartbeats are bounded to 256 KiB, require freshness of two seconds, and cap compositions at 100. Process detection is diagnostic only.
+
+The explicit connection states are `disconnected`, `connecting`, `ready`, `busy`, and `stale`; request failures use `outcome_unknown` when execution may have begun. A stale host can leave mailbox files behind. Recovery is manual: inspect `scripts\doctor.ps1`, do not replay uncertain requests, restart After Effects, and remove only the project-owned bridge with `scripts\uninstall-bridge.ps1` if required.
 
 Phase 2 can add a loopback broker without changing the MCP-facing tool boundary. It must retain per-instance serialization, deadlines, stale-result rejection, and explicit outcome-unknown handling for interrupted in-flight operations.
 

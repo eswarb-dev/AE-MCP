@@ -1,6 +1,6 @@
 # Security
 
-Only allowlisted read-only tools are exposed. Client input is limited to empty, schema-validated objects; arbitrary script execution and shell execution are absent. The JSX adapter contains no `eval`, writes only the project-owned heartbeat under the per-user temp directory, and publishes via a temporary file rename. The installer refuses to overwrite an existing bridge file and supports dry-run/removal.
+Only allowlisted read-only tools are exposed. Client input is limited to empty, schema-validated objects; arbitrary script execution and shell execution are absent. The JSX adapter contains no `eval`, accepts only three typed mailbox operations, rejects unknown protocol versions/generations, enforces a payload limit, and writes only project-owned heartbeat/result files under the per-user temp directory. Requests and responses use UUID correlation and atomic temporary-file publication. The installer refuses to overwrite an existing bridge file and supports dry-run/removal.
 
 Enable manually in After Effects: `Edit > Preferences > Scripting & Expressions > Allow Scripts to Write Files and Access Network`, then restart After Effects. AE-MCP does not change that setting or any Adobe binary.
 
