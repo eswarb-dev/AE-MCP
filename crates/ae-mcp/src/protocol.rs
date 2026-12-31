@@ -243,4 +243,16 @@ pub struct Heartbeat {
     pub app_version: String,
     pub project: Option<ProjectInfo>,
     pub compositions: Vec<CompositionInfo>,
+    #[serde(default)]
+    pub runtime_status: Option<String>,
+    #[serde(default)]
+    pub callback_count: Option<u64>,
+    #[serde(default)]
+    pub last_callback_at: Option<u64>,
+    #[serde(default)]
+    pub last_heartbeat_at: Option<u64>,
+    #[serde(default)]
+    pub scheduler_interval_ms: Option<u64>,
+    #[serde(default)]
+    pub heartbeat_interval_ms: Option<u64>,
 }

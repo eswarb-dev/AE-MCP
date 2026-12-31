@@ -196,7 +196,53 @@ impl FileBridge {
     }
     pub async fn status(&self) -> ConnectionStatus {
         let process = host::process_detected();
-        match self.fresh_heartbeat().await { Some((hb,age))=>ConnectionStatus{server_running:true,after_effects_process_detected:process,bridge_connected:true,bridge_responsive:true,status:if self.flight.available_permits()==0{"busy"}else{"ready"}.into(),heartbeat_age_ms:Some(age),runtime_generation:Some(hb.runtime_generation),detail:"Live heartbeat is fresh; mailbox requests are single-flight.".into()},None=>ConnectionStatus{server_running:true,after_effects_process_detected:process,bridge_connected:false,bridge_responsive:false,status:if process&&self.heartbeat_path().exists(){"stale"}else if process{"connecting"}else{"disconnected"}.into(),heartbeat_age_ms:None,runtime_generation:None,detail:if process{"AfterFX.exe is running, but no fresh heartbeat is available. Treat interrupted work as outcome_unknown; do not replay it."}else{"AfterFX.exe is not running and no fresh heartbeat is available."}.into()}}
+        match self.fresh_heartbeat().await {
+            Some((hb, age)) => {
+                let lifecycle = hb.runtime_status.as_deref().unwrap_or("ready");
+                let status = if lifecycle == "suspended" || lifecycle == "stopped" {
+                    "stale"
+                } else if self.flight.available_permits() == 0 {
+                    "busy"
+                } else {
+                    "ready"
+                };
+                ConnectionStatus {
+                    server_running: true,
+                    after_effects_process_detected: process,
+                    bridge_connected: status != "stale",
+                    bridge_responsive: status != "stale",
+                    status: status.into(),
+                    heartbeat_age_ms: Some(age),
+                    runtime_generation: Some(hb.runtime_generation),
+                    detail: format!(
+                        "Live heartbeat is fresh; lifecycle={lifecycle}, callbacks={:?}; mailbox requests are single-flight.",
+                        hb.callback_count
+                    ),
+                }
+            }
+            None => ConnectionStatus {
+                server_running: true,
+                after_effects_process_detected: process,
+                bridge_connected: false,
+                bridge_responsive: false,
+                status: if process && self.heartbeat_path().exists() {
+                    "stale"
+                } else if process {
+                    "connecting"
+                } else {
+                    "disconnected"
+                }
+                .into(),
+                heartbeat_age_ms: None,
+                runtime_generation: None,
+                detail: if process {
+                    "AfterFX.exe is running, but no fresh heartbeat is available. Treat interrupted work as outcome_unknown; do not replay it."
+                } else {
+                    "AfterFX.exe is not running and no fresh heartbeat is available."
+                }
+                .into(),
+            },
+        }
     }
     pub async fn app_info(&self) -> ApplicationInfo {
         let path = host::find_afterfx(&self.ae_root);
@@ -588,6 +634,12 @@ mod tests {
                 duration_seconds: 1.0,
                 frame_rate: 30.0,
             }],
+            runtime_status: Some("ready".into()),
+            callback_count: Some(1),
+            last_callback_at: Some(now_ms()),
+            last_heartbeat_at: Some(now_ms()),
+            scheduler_interval_ms: Some(250),
+            heartbeat_interval_ms: Some(1000),
         };
         tokio::fs::write(
             bridge.heartbeat_path(),
@@ -760,6 +812,12 @@ mod tests {
             app_version: "16.1.1".into(),
             project: None,
             compositions: vec![],
+            runtime_status: None,
+            callback_count: None,
+            last_callback_at: None,
+            last_heartbeat_at: None,
+            scheduler_interval_ms: None,
+            heartbeat_interval_ms: None,
         };
         let value = serde_json::to_value(heartbeat).unwrap();
         assert_eq!(value["timestamp"], 1_234);
@@ -782,8 +840,8 @@ mod tests {
         assert!(!source.contains("=>"));
         assert!(source.contains("new Date().getTime()"));
         assert!(source.contains("AE_MCP_RUNTIME"));
-        assert!(source.contains("schedulerIntervalMs = 250"));
-        assert!(source.contains("heartbeatIntervalMs = 1000"));
+        assert!(source.contains("schedulerIntervalMs:250"));
+        assert!(source.contains("heartbeatIntervalMs:1000"));
         assert!(source.contains("function layerIdentifier(layer)"));
     }
 
@@ -885,9 +943,31 @@ mod tests {
             "/../../bridge/extendscript/ae-mcp-startup.jsx"
         ));
         assert!(source.contains(
-            "if (lastHeartbeatAt === 0 || now - lastHeartbeatAt >= heartbeatIntervalMs)"
+            "if (runtime.lastHeartbeatAt === 0 || now - runtime.lastHeartbeatAt >= runtime.heartbeatIntervalMs)"
         ));
         assert!(source.contains("if (heartbeatOk) processOne();"));
+    }
+
+    #[test]
+    fn runtime_lifecycle_tracks_progress_and_replaces_stalled_tasks() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bridge/extendscript/ae-mcp-startup.jsx"
+        ));
+        for marker in [
+            "callbackCount",
+            "lastCallbackAt",
+            "runtime_status",
+            "stale_runtime_cancel_error",
+            "runtime.status = \"degraded\"",
+            "runtime.status=\"stopped\"",
+            "app.cancelTask(existingRuntime.taskId)",
+        ] {
+            assert!(
+                source.contains(marker),
+                "missing lifecycle marker: {marker}"
+            );
+        }
     }
 
     #[test]
