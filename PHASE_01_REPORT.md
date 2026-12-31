@@ -28,5 +28,5 @@ Run `scripts\install-bridge.ps1 -DryRun`, review the path, run it without `-DryR
 
 Phase 1 has no command scheduler because all exposed operations are heartbeat reads. Full request correlation, cancellation and outcome-unknown behavior are documented architectural constraints for Phase 2. The startup JSX uses AE's scheduled task for periodic snapshots; a host modal or render can make the heartbeat stale, which is surfaced as unavailable rather than silently replayed.
 
-Final commit SHA and worktree status are recorded after validation below.
+Checkpoint commit SHA: `318decd37a05d033aa8564a76c3e22216bc45b4d` (`feat: establish AE-MCP foundation and live read-only bridge`). The final documentation update is intentionally separate; the working tree is clean after it.
 
