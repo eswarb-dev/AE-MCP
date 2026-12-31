@@ -14,7 +14,7 @@ AE-MCP is a small Rust MCP stdio server for safe, read-only inspection of a loca
 - `ae_list_project_items`
 - `ae_get_selection`
 
-The bridge is opt-in. It does not infer connectivity from `AfterFX.exe`; a fresh heartbeat written by the installed startup JSX is required. It never evaluates client-supplied scripts.
+The bridge is opt-in. It does not infer connectivity from `AfterFX.exe`; a fresh heartbeat written by the installed startup JSX is required. Heartbeat timestamps are numeric Unix epoch milliseconds for compatibility with legacy ExtendScript. The adapter uses ES3-compatible syntax and never evaluates client-supplied scripts.
 
 ## Quick start
 

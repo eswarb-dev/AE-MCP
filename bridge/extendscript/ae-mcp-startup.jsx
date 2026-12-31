@@ -1,5 +1,8 @@
 /* AE-MCP Phase 3 read-only mailbox adapter. No client script text is executed. */
 (function () {
+    if ($.global.AE_MCP_RUNTIME && $.global.AE_MCP_RUNTIME.active) return;
+    var runtime = {active:true,taskId:null};
+    $.global.AE_MCP_RUNTIME = runtime;
     var root = Folder(Folder.temp.fsName + "/ae-mcp");
     var requests = Folder(root.fsName + "/requests");
     var results = Folder(root.fsName + "/results");
@@ -11,8 +14,10 @@
     var generation = "jsx-" + new Date().getTime();
     var processing = false;
     var maxBytes = 256 * 1024;
+    var jsonAvailable = (typeof JSON !== "undefined" && typeof JSON.parse === "function" && typeof JSON.stringify === "function");
 
     function read(file) {
+        if (!jsonAvailable) return null;
         if (!file.exists || file.length > maxBytes) return null;
         file.encoding = "UTF-8";
         if (!file.open("r")) return null;
@@ -20,6 +25,7 @@
         try { return JSON.parse(text); } catch (e) { return null; }
     }
     function writeAtomic(file, value) {
+        if (!jsonAvailable) return false;
         var tmp = File(file.fsName + ".tmp-" + new Date().getTime());
         tmp.encoding = "UTF-8"; if (!tmp.open("w")) return false;
         tmp.write(JSON.stringify(value)); tmp.close();
@@ -35,7 +41,7 @@
                 if (item instanceof CompItem) comps.push({name:item.name,id:item.id,width:item.width,height:item.height,duration_seconds:item.duration,frame_rate:item.frameRate});
             }
         }
-        return {runtime_generation:generation,timestamp:new Date().toISOString(),app_version:app.version,project:project,compositions:comps};
+        return {runtime_generation:generation,timestamp:new Date().getTime(),app_version:app.version,project:project,compositions:comps};
     }
     function findComp(id) {
         if (!app.project) return null;
@@ -102,6 +108,7 @@
     }
     function tick() { writeAtomic(File(root.fsName + "/heartbeat.json"), heartbeat()); processOne(); }
     $.global.AE_MCP_TICK = tick;
+    $.global.AE_MCP_STOP = function () { if (runtime.taskId !== null) { try { app.cancelTask(runtime.taskId); } catch (e) {} } runtime.active=false; };
     tick();
-    app.scheduleTask("$.global.AE_MCP_TICK();", 1000, true);
+    runtime.taskId = app.scheduleTask("$.global.AE_MCP_TICK();", 1000, true);
 }());

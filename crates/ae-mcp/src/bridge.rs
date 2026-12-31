@@ -66,7 +66,7 @@ impl FileBridge {
     }
     async fn fresh_heartbeat(&self) -> Option<(Heartbeat, u64)> {
         let hb = self.heartbeat().await?;
-        let age = age_ms(&hb.timestamp);
+        let age = age_ms(hb.timestamp);
         (age <= HEARTBEAT_MAX_AGE_MS).then_some((hb, age))
     }
 
@@ -477,16 +477,8 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
-fn age_ms(timestamp: &str) -> u64 {
-    chrono::DateTime::parse_from_rfc3339(timestamp)
-        .ok()
-        .map(|t| {
-            chrono::Utc::now()
-                .signed_duration_since(t.with_timezone(&chrono::Utc))
-                .num_milliseconds()
-                .max(0) as u64
-        })
-        .unwrap_or(u64::MAX)
+fn age_ms(timestamp: u64) -> u64 {
+    now_ms().saturating_sub(timestamp)
 }
 async fn atomic_write<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
@@ -528,7 +520,7 @@ mod tests {
     async fn fresh_heartbeat(bridge: &FileBridge) {
         let heartbeat = Heartbeat {
             runtime_generation: "generation-a".into(),
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: now_ms(),
             app_version: "16.1.1".into(),
             project: Some(ProjectInfo {
                 open: true,
@@ -564,7 +556,7 @@ mod tests {
     }
     #[test]
     fn stale_timestamp_is_not_fresh() {
-        assert!(age_ms("not-a-date") > HEARTBEAT_MAX_AGE_MS)
+        assert!(age_ms(0) > HEARTBEAT_MAX_AGE_MS)
     }
     #[test]
     fn envelope_round_trips() {
@@ -681,6 +673,38 @@ mod tests {
         let json = serde_json::to_value(value).unwrap();
         assert_eq!(json["supported"], false);
         assert!(json["detail"].as_str().unwrap().contains("Not available"));
+    }
+
+    #[test]
+    fn numeric_epoch_timestamp_interoperates_with_json() {
+        let heartbeat = Heartbeat {
+            runtime_generation: "jsx-test".into(),
+            timestamp: 1_234,
+            app_version: "16.1.1".into(),
+            project: None,
+            compositions: vec![],
+        };
+        let value = serde_json::to_value(heartbeat).unwrap();
+        assert_eq!(value["timestamp"], 1_234);
+        assert!(value["timestamp"].is_number());
+    }
+
+    #[test]
+    fn legacy_iso_api_is_not_required_for_timestamp_freshness() {
+        assert!(age_ms(now_ms()) <= HEARTBEAT_MAX_AGE_MS);
+        assert!(age_ms(0) > HEARTBEAT_MAX_AGE_MS);
+    }
+
+    #[test]
+    fn installed_bridge_source_avoids_modern_date_and_syntax_features() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bridge/extendscript/ae-mcp-startup.jsx"
+        ));
+        assert!(!source.contains("toISOString"));
+        assert!(!source.contains("=>"));
+        assert!(source.contains("new Date().getTime()"));
+        assert!(source.contains("AE_MCP_RUNTIME"));
     }
 
     #[test]

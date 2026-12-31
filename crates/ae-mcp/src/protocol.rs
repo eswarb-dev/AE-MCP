@@ -233,7 +233,7 @@ pub struct CompositionList {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Heartbeat {
     pub runtime_generation: String,
-    pub timestamp: String,
+    pub timestamp: u64,
     pub app_version: String,
     pub project: Option<ProjectInfo>,
     pub compositions: Vec<CompositionInfo>,
