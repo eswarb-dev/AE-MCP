@@ -66,5 +66,5 @@ The required checkpoint commit is created after final validation with message:
 
 `feat: add reliable AE request transport and live validation`
 
-The final SHA and clean working-tree status are recorded below after the commit.
+Phase 2 checkpoint SHA: `5d1ebab65275452e1d21633e3c863f4d06505919`. A final documentation-only commit records this SHA; the working tree is clean afterward.
 
