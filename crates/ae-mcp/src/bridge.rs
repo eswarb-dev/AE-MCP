@@ -630,8 +630,9 @@ impl FileBridge {
     pub async fn rename_layer(&self, input: RenameLayerInput) -> MutationResult {
         let operation = Operation::RenameLayer;
         let id = Uuid::new_v4();
-        if let Some(detail) =
-            validate_name(&input.expected_name).or_else(|| validate_name(&input.new_name))
+        if let Some(detail) = validate_name(&input.expected_name)
+            .or_else(|| validate_name(&input.new_name))
+            .or_else(|| validate_source_type(&input.expected_source_type))
         {
             return mutation_rejection(id, operation, "invalid_parameters", &detail);
         }
@@ -647,7 +648,7 @@ impl FileBridge {
             id,
             operation,
             &input.guard,
-            serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id,"expected_name":input.expected_name,"expected_index":input.expected_index,"new_name":input.new_name}),
+            serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id,"expected_name":input.expected_name,"expected_index":input.expected_index,"expected_source_type":input.expected_source_type,"expected_source_name":input.expected_source_name,"new_name":input.new_name}),
             Some(input.composition_id),
             Some(input.layer_id),
         )
@@ -665,7 +666,9 @@ impl FileBridge {
                 "Delete requires confirmation=DELETE_LAYER.",
             );
         }
-        if let Some(detail) = validate_name(&input.expected_name) {
+        if let Some(detail) = validate_name(&input.expected_name)
+            .or_else(|| validate_source_type(&input.expected_source_type))
+        {
             return mutation_rejection(id, operation, "invalid_parameters", &detail);
         }
         if input.expected_index == 0 {
@@ -680,7 +683,7 @@ impl FileBridge {
             id,
             operation,
             &input.guard,
-            serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id,"confirmation":input.confirmation,"expected_name":input.expected_name,"expected_index":input.expected_index}),
+            serde_json::json!({"composition_id":input.composition_id,"layer_id":input.layer_id,"confirmation":input.confirmation,"expected_name":input.expected_name,"expected_index":input.expected_index,"expected_source_type":input.expected_source_type,"expected_source_name":input.expected_source_name}),
             Some(input.composition_id),
             Some(input.layer_id),
         )
@@ -721,20 +724,31 @@ impl FileBridge {
             .submit_payload(operation, id, payload, request_timeout())
             .await;
         let response_data = response.data.unwrap_or(serde_json::Value::Null);
-        let resolved_composition_id = composition_id.or_else(|| {
-            response_data
-                .get("composition_id")
-                .and_then(serde_json::Value::as_u64)
-        });
-        let resolved_layer_id = layer_id.or_else(|| {
-            response_data
-                .get("layer_id")
-                .and_then(serde_json::Value::as_u64)
-        });
+        let metadata_composition_id = response_data
+            .get("composition_id")
+            .and_then(serde_json::Value::as_u64);
+        let metadata_layer_id = response_data
+            .get("layer_id")
+            .and_then(serde_json::Value::as_u64);
+        let id_error = affected_id_error(
+            operation,
+            matches!(&response.outcome, Outcome::Completed),
+            composition_id,
+            layer_id,
+            metadata_composition_id,
+            metadata_layer_id,
+        );
+        let resolved_composition_id = composition_id.or(metadata_composition_id);
+        let resolved_layer_id = layer_id.or(metadata_layer_id);
+        let (outcome, error_code, detail) = if let Some((code, message)) = id_error {
+            (Outcome::Unknown, Some(code.into()), message.into())
+        } else {
+            (response.outcome, response.error_code, response.detail)
+        };
         MutationResult {
             request_id: id.to_string(),
             operation: operation_name(operation).into(),
-            outcome: outcome_name(&response.outcome).into(),
+            outcome: outcome_name(&outcome).into(),
             runtime_generation: if response.runtime_generation.is_empty() {
                 Some(heartbeat.runtime_generation)
             } else {
@@ -743,8 +757,8 @@ impl FileBridge {
             affected_composition_id: resolved_composition_id,
             affected_layer_id: resolved_layer_id,
             metadata: response_data,
-            error_code: response.error_code,
-            detail: response.detail,
+            error_code,
+            detail,
         }
     }
 
@@ -923,6 +937,54 @@ fn validate_name(name: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+fn validate_source_type(source_type: &str) -> Option<String> {
+    match source_type {
+        "none" | "source" | "footage" | "composition" | "unsupported" => None,
+        _ => Some("expected_source_type is not supported.".into()),
+    }
+}
+
+fn is_layer_mutation(operation: Operation) -> bool {
+    matches!(
+        operation,
+        Operation::CreateTextLayer
+            | Operation::CreateSolidLayer
+            | Operation::CreateNullLayer
+            | Operation::RenameLayer
+            | Operation::DeleteLayer
+    )
+}
+
+fn affected_id_error(
+    operation: Operation,
+    completed: bool,
+    expected_composition_id: Option<u64>,
+    expected_layer_id: Option<u64>,
+    metadata_composition_id: Option<u64>,
+    metadata_layer_id: Option<u64>,
+) -> Option<(&'static str, &'static str)> {
+    if !completed {
+        return None;
+    }
+    if metadata_composition_id.is_none()
+        || is_layer_mutation(operation) && metadata_layer_id.is_none()
+    {
+        return Some((
+            "missing_affected_id",
+            "Completed mutation response omitted a required affected ID.",
+        ));
+    }
+    if expected_composition_id.is_some_and(|value| Some(value) != metadata_composition_id)
+        || expected_layer_id.is_some_and(|value| Some(value) != metadata_layer_id)
+    {
+        return Some((
+            "conflicting_affected_id",
+            "Completed mutation response conflicted with the requested target ID.",
+        ));
+    }
+    None
 }
 
 fn validate_color(color: &[f64]) -> Option<String> {
@@ -1201,6 +1263,8 @@ mod tests {
             "execution_marker_incomplete",
             "execution_marker_identity_mismatch",
             "expected_index",
+            "expected_source_type",
+            "expected_source_name",
             "findMutationLayer",
             "nameCount!==1",
             "candidate.index===expectedIndex",
@@ -1227,6 +1291,40 @@ mod tests {
         assert!(source.contains("Mutation payload must be an object."));
         assert!(source.contains("resolved_layer_id"));
         assert!(source.contains(".get(\"layer_id\")"));
+        assert!(source.contains("conflicting_affected_id"));
+        assert!(source.contains("missing_affected_id"));
+    }
+
+    #[test]
+    fn completed_mutations_fail_closed_on_missing_or_conflicting_ids() {
+        assert_eq!(
+            affected_id_error(Operation::CreateTextLayer, true, None, None, Some(1), None,)
+                .map(|value| value.0),
+            Some("missing_affected_id")
+        );
+        assert_eq!(
+            affected_id_error(
+                Operation::RenameLayer,
+                true,
+                Some(2),
+                Some(7),
+                Some(2),
+                Some(8),
+            )
+            .map(|value| value.0),
+            Some("conflicting_affected_id")
+        );
+        assert_eq!(
+            affected_id_error(
+                Operation::DeleteLayer,
+                true,
+                Some(2),
+                Some(7),
+                Some(2),
+                Some(7),
+            ),
+            None
+        );
     }
 
     #[test]

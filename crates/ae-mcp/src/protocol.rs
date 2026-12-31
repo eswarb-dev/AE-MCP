@@ -141,6 +141,8 @@ pub struct RenameLayerInput {
     pub layer_id: u64,
     pub expected_name: String,
     pub expected_index: u32,
+    pub expected_source_type: String,
+    pub expected_source_name: Option<String>,
     pub new_name: String,
 }
 
@@ -153,6 +155,8 @@ pub struct DeleteLayerInput {
     pub confirmation: String,
     pub expected_name: String,
     pub expected_index: u32,
+    pub expected_source_type: String,
+    pub expected_source_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

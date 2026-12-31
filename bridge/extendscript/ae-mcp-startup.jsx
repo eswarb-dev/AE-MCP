@@ -146,7 +146,7 @@
         return {id:layerIdentifier(layer),index:layer.index,name:layer.name,source_type:source.source_type,source_name:source.source_name,in_point_seconds:layer.inPoint,out_point_seconds:layer.outPoint,enabled:layer.enabled,selected:layer.selected};
     }
     function findLayer(comp, id) { if (!comp) return null; for (var i=1; i<=comp.numLayers; i++) if (layerIdentifier(comp.layer(i)) === id) return comp.layer(i); return null; }
-    function findMutationLayer(comp, id, expectedName, expectedIndex) { var match=null, nameCount=0, i, candidate; if(!comp || !expectedIndex) return null; for(i=1;i<=comp.numLayers;i++){candidate=comp.layer(i);if(candidate.name===expectedName)nameCount++;} if(nameCount!==1)return null; for(i=1;i<=comp.numLayers;i++){candidate=comp.layer(i);if(layerIdentifier(candidate)===id && candidate.index===expectedIndex && candidate.name===expectedName){if(match)return null;match=candidate;}} return match; }
+    function findMutationLayer(comp, id, expectedName, expectedIndex, expectedSourceType, expectedSourceName) { var match=null, nameCount=0, i, candidate, source; if(!comp || !expectedIndex || typeof expectedSourceType !== "string") return null; for(i=1;i<=comp.numLayers;i++){candidate=comp.layer(i);if(candidate.name===expectedName)nameCount++;} if(nameCount!==1)return null; for(i=1;i<=comp.numLayers;i++){candidate=comp.layer(i);source=sourceInfo(candidate);if(layerIdentifier(candidate)===id && candidate.index===expectedIndex && candidate.name===expectedName && source.source_type===expectedSourceType && source.source_name===expectedSourceName){if(match)return null;match=candidate;}} return match; }
     function transformValue(property, detail) { try { if (!property) return {supported:false,value:null,detail:detail}; return {supported:true,value:property.value,detail:"Read-only property value."}; } catch (e) { return {supported:false,value:null,detail:"Property is unavailable in this host: " + detail}; } }
     function transform(comp, layer) {
         var group = null; try { group = layer.property("ADBE Transform Group"); } catch (e) {}
@@ -221,7 +221,7 @@
     function renameLayer(request) {
         var p=request.payload, comp=findComp(p.composition_id), layer;
         if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
-        layer=findMutationLayer(comp,p.layer_id,p.expected_name,p.expected_index); if(!layer) return mutationResponse(request,"rejected",null,"ambiguous_layer_target","Layer target identity could not be established uniquely from ID, index, and expected name.");
+        layer=findMutationLayer(comp,p.layer_id,p.expected_name,p.expected_index,p.expected_source_type,p.expected_source_name); if(!layer) return mutationResponse(request,"rejected",null,"ambiguous_layer_target","Layer target identity could not be established uniquely from ID, index, name, and source metadata.");
         if (!validName(p.expected_name) || !validName(p.new_name)) return mutationResponse(request,"rejected",null,"invalid_parameters","Invalid layer name.");
         if (layer.name !== p.expected_name || layer.index !== p.expected_index) return mutationResponse(request,"rejected",null,"target_mismatch","Layer target no longer matches expected identity.");
         return executeMutation(request,"AE-MCP rename layer",function(){var oldName=layer.name;layer.name=p.new_name;mutationStep(request,"layer_renamed");return {composition_id:comp.id,layer_id:layerIdentifier(layer),old_name:oldName,new_name:layer.name};});
@@ -229,7 +229,7 @@
     function deleteLayer(request) {
         var p=request.payload, comp=findComp(p.composition_id), layer;
         if (!comp) return mutationResponse(request,"rejected",null,"invalid_composition_id","Composition ID was not found.");
-        layer=findMutationLayer(comp,p.layer_id,p.expected_name,p.expected_index); if(!layer) return mutationResponse(request,"rejected",null,"ambiguous_layer_target","Layer target identity could not be established uniquely from ID, index, and expected name.");
+        layer=findMutationLayer(comp,p.layer_id,p.expected_name,p.expected_index,p.expected_source_type,p.expected_source_name); if(!layer) return mutationResponse(request,"rejected",null,"ambiguous_layer_target","Layer target identity could not be established uniquely from ID, index, name, and source metadata.");
         if (p.confirmation !== "DELETE_LAYER") return mutationResponse(request,"rejected",null,"delete_confirmation_required","Delete requires confirmation=DELETE_LAYER.");
         if (layer.name !== p.expected_name) return mutationResponse(request,"rejected",null,"target_mismatch","Layer name no longer matches expected_name.");
         return executeMutation(request,"AE-MCP delete layer",function(){var oldName=layer.name, oldId=layerIdentifier(layer);layer.remove();mutationStep(request,"layer_deleted");return {composition_id:comp.id,layer_id:oldId,deleted_name:oldName};});
