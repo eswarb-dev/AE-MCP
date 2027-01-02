@@ -4,3 +4,5 @@ Only allowlisted typed tools are exposed. Read-only tools remain usable by defau
 
 Enable manually in After Effects: `Edit > Preferences > Scripting & Expressions > Allow Scripts to Write Files and Access Network`, then restart After Effects. AE-MCP does not change that setting or any Adobe binary.
 
+Lifecycle diagnostics are observational only. AE-MCP does not automatically restart After Effects, revive a stalled scheduled task, replay mailbox requests, or cancel host-owned work when an MCP stdio process exits. Recovery remains owner-controlled after inspecting the bounded bridge log, runtime state, and any modal or host-thread blockage.
+

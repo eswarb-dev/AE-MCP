@@ -15,16 +15,18 @@
         try { logFile.encoding = "UTF-8"; if (logFile.open("a")) { logFile.writeln(stage + "=" + value); logFile.close(); } } catch (ignored) {}
     }
     log("entry", "ok");
-    var existingRuntime = $.global.AE_MCP_RUNTIME, existingAge = 999999;
-    if (existingRuntime && existingRuntime.active) {
+    var existingRuntime = $.global.AE_MCP_RUNTIME, existingAge = 999999, existingTask = false;
+    if (existingRuntime) {
         if (existingRuntime.lastCallbackAt) existingAge = new Date().getTime() - existingRuntime.lastCallbackAt;
-        if (existingRuntime.taskId !== null && typeof existingRuntime.taskId !== "undefined" && existingAge <= 5000) { log("duplicate_runtime", "active"); return; }
-        try { if (existingRuntime.taskId !== null && typeof existingRuntime.taskId !== "undefined") app.cancelTask(existingRuntime.taskId); } catch (oldError) { log("stale_runtime_cancel_error", errorText(oldError)); }
+        existingTask = existingRuntime.taskId !== null && typeof existingRuntime.taskId !== "undefined";
+        if (existingRuntime.active && existingTask && existingAge <= 5000) { log("duplicate_runtime", "active"); return; }
+        if (existingTask) { try { app.cancelTask(existingRuntime.taskId); log("stale_runtime_cancel", "ok:" + existingRuntime.taskId); } catch (oldError) { log("stale_runtime_cancel_error", errorText(oldError)); } }
         existingRuntime.active = false;
+        existingRuntime.taskId = null;
         existingRuntime.status = "stale";
         log("stale_runtime", "replaced:" + existingAge);
     }
-    var runtime = {active:true,taskId:null,failureCount:0,status:"starting",callbackCount:0,lastCallbackAt:0,lastHeartbeatAt:0,schedulerIntervalMs:250,heartbeatIntervalMs:1000};
+    var runtime = {active:true,taskId:null,failureCount:0,status:"starting",callbackCount:0,lastCallbackAt:0,lastHeartbeatAt:0,lastSuccessfulPublicationAt:0,lastFailureReason:null,schedulerIntervalMs:250,heartbeatIntervalMs:1000,registrationCount:0};
     $.global.AE_MCP_RUNTIME = runtime;
     log("runtime_registration", "ok");
     var root = Folder(Folder.temp.fsName + "/ae-mcp");
@@ -123,7 +125,7 @@
             }
         }
         log("heartbeat_snapshot", project ? "project_present" : "no_project");
-        return {runtime_generation:generation,timestamp:new Date().getTime(),app_version:app.version,project:project,compositions:comps,runtime_status:runtime.status,callback_count:runtime.callbackCount,last_callback_at:runtime.lastCallbackAt,last_heartbeat_at:runtime.lastHeartbeatAt,scheduler_interval_ms:runtime.schedulerIntervalMs,heartbeat_interval_ms:runtime.heartbeatIntervalMs};
+        return {runtime_generation:generation,timestamp:new Date().getTime(),app_version:app.version,project:project,compositions:comps,runtime_status:runtime.status,callback_count:runtime.callbackCount,last_callback_at:runtime.lastCallbackAt,last_heartbeat_at:runtime.lastHeartbeatAt,scheduler_interval_ms:runtime.schedulerIntervalMs,heartbeat_interval_ms:runtime.heartbeatIntervalMs,last_successful_publication_at:runtime.lastSuccessfulPublicationAt||null,failure_reason:runtime.lastFailureReason,scheduler_task_id:runtime.taskId,scheduler_registration_count:runtime.registrationCount};
     }
     function findComp(id) {
         if (!app.project) return null;
@@ -370,10 +372,10 @@
         processing = false;
     }
     function publishHeartbeat() {
-        try { var snapshot = heartbeat(); var published = writeAtomic(File(root.fsName + "/heartbeat.json"), snapshot); log("heartbeat_write", published ? "ok" : "failed"); return published; } catch (e1) { log("heartbeat_error", errorText(e1)); return false; }
+        try { var snapshot = heartbeat(), published = writeAtomic(File(root.fsName + "/heartbeat.json"), snapshot); if(published){runtime.lastSuccessfulPublicationAt=new Date().getTime();runtime.lastFailureReason=null;}else{runtime.lastFailureReason="heartbeat_publication_failed";} log("heartbeat_write", published ? "ok" : "failed"); return published; } catch (e1) { runtime.lastFailureReason="heartbeat_exception:"+errorText(e1); log("heartbeat_error", errorText(e1)); return false; }
     }
     function suspend(reason) {
-        runtime.status="suspended"; runtime.active=false;
+        runtime.status="suspended"; runtime.active=false; runtime.lastFailureReason=reason;
         if (runtime.taskId !== null) { try { app.cancelTask(runtime.taskId); runtime.taskId=null; log("scheduler_cleanup", "ok"); } catch (e4) { log("scheduler_cleanup_error", errorText(e4)); } }
         try { var statusFile=File(root.fsName+"/bridge-status.txt"); statusFile.encoding="UTF-8"; statusFile.open("w"); statusFile.writeln("state=suspended"); statusFile.writeln("reason="+reason); statusFile.close(); } catch (e5) { log("status_write_error", errorText(e5)); }
         log("scheduler_suspended", reason);
@@ -394,10 +396,10 @@
             if (heartbeatOk) processOne();
             if (runtime.active && runtime.status === "running") runtime.status = "ready";
             log("callback_execution", "ok");
-        } catch (e2) { runtime.status = "degraded"; log("callback_error", errorText(e2)); runtime.failureCount++; if(runtime.failureCount>=3)suspend("persistent_callback_failure"); }
+        } catch (e2) { runtime.status = "degraded"; runtime.lastFailureReason="callback_exception:"+errorText(e2); log("callback_error", errorText(e2)); runtime.failureCount++; if(runtime.failureCount>=3)suspend("persistent_callback_failure"); }
     }
     $.global.AE_MCP_TICK = tick;
-    $.global.AE_MCP_STOP = function () { if (runtime.taskId !== null) { try { app.cancelTask(runtime.taskId); runtime.taskId=null; } catch (e) {} } runtime.active=false; runtime.status="stopped"; };
+    $.global.AE_MCP_STOP = function () { if (runtime.taskId !== null) { try { app.cancelTask(runtime.taskId); runtime.taskId=null; } catch (e) {} } runtime.active=false; runtime.status="stopped"; runtime.lastFailureReason="manual_stop"; log("runtime_stop", "manual"); };
     tick();
-    try { runtime.taskId = app.scheduleTask("$.global.AE_MCP_TICK();", runtime.schedulerIntervalMs, true); log("scheduling", "ok:" + runtime.taskId + ":" + runtime.schedulerIntervalMs); } catch (e3) { runtime.status="degraded"; log("scheduling_error", errorText(e3)); runtime.active=false; }
+    try { runtime.taskId = app.scheduleTask("$.global.AE_MCP_TICK();", runtime.schedulerIntervalMs, true); runtime.registrationCount++; runtime.lastFailureReason=null; log("scheduling", "ok:" + runtime.taskId + ":" + runtime.schedulerIntervalMs); } catch (e3) { runtime.status="degraded"; runtime.lastFailureReason="scheduling_exception:"+errorText(e3); log("scheduling_error", errorText(e3)); runtime.active=false; }
 }());

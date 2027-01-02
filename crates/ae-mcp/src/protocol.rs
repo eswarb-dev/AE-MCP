@@ -386,6 +386,18 @@ pub struct ConnectionStatus {
     pub heartbeat_age_ms: Option<u64>,
     pub runtime_generation: Option<String>,
     pub detail: String,
+    #[serde(default)]
+    pub runtime_status: Option<String>,
+    #[serde(default)]
+    pub callback_count: Option<u64>,
+    #[serde(default)]
+    pub last_callback_at: Option<u64>,
+    #[serde(default)]
+    pub last_successful_publication_at: Option<u64>,
+    #[serde(default)]
+    pub failure_reason: Option<String>,
+    #[serde(default)]
+    pub scheduler_interval_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -444,4 +456,12 @@ pub struct Heartbeat {
     pub scheduler_interval_ms: Option<u64>,
     #[serde(default)]
     pub heartbeat_interval_ms: Option<u64>,
+    #[serde(default)]
+    pub last_successful_publication_at: Option<u64>,
+    #[serde(default)]
+    pub failure_reason: Option<String>,
+    #[serde(default)]
+    pub scheduler_task_id: Option<i32>,
+    #[serde(default)]
+    pub scheduler_registration_count: Option<u64>,
 }

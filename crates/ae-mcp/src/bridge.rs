@@ -203,7 +203,9 @@ impl FileBridge {
             Some((hb, age)) => {
                 let lifecycle = hb.runtime_status.as_deref().unwrap_or("ready");
                 let status = if lifecycle == "suspended" || lifecycle == "stopped" {
-                    "stale"
+                    "stopped"
+                } else if lifecycle == "degraded" {
+                    "degraded"
                 } else if self.flight.available_permits() == 0 {
                     "busy"
                 } else {
@@ -212,38 +214,75 @@ impl FileBridge {
                 ConnectionStatus {
                     server_running: true,
                     after_effects_process_detected: process,
-                    bridge_connected: status != "stale",
-                    bridge_responsive: status != "stale",
+                    bridge_connected: matches!(status, "ready" | "busy"),
+                    bridge_responsive: matches!(status, "ready" | "busy"),
                     status: status.into(),
                     heartbeat_age_ms: Some(age),
-                    runtime_generation: Some(hb.runtime_generation),
+                    runtime_generation: Some(hb.runtime_generation.clone()),
                     detail: format!(
-                        "Live heartbeat is fresh; lifecycle={lifecycle}, callbacks={:?}; mailbox requests are single-flight.",
-                        hb.callback_count
+                        "Live heartbeat is fresh; lifecycle={lifecycle}, callbacks={:?}, last_callback_at={:?}, last_publication_at={:?}, failure_reason={:?}; mailbox requests are single-flight.",
+                        hb.callback_count, hb.last_callback_at, hb.last_successful_publication_at, hb.failure_reason
                     ),
+                    runtime_status: hb.runtime_status,
+                    callback_count: hb.callback_count,
+                    last_callback_at: hb.last_callback_at,
+                    last_successful_publication_at: hb.last_successful_publication_at,
+                    failure_reason: hb.failure_reason,
+                    scheduler_interval_ms: hb.scheduler_interval_ms,
                 }
             }
-            None => ConnectionStatus {
-                server_running: true,
-                after_effects_process_detected: process,
-                bridge_connected: false,
-                bridge_responsive: false,
-                status: if process && self.heartbeat_path().exists() {
-                    "stale"
-                } else if process {
-                    "connecting"
-                } else {
-                    "disconnected"
+            None => match self.heartbeat().await {
+                Some(hb) => {
+                    let age = age_ms(hb.timestamp);
+                    let lifecycle = hb.runtime_status.as_deref().unwrap_or("unknown");
+                    let status = if lifecycle == "suspended" || lifecycle == "stopped" {
+                        "stopped"
+                    } else if lifecycle == "degraded" || hb.failure_reason.is_some() {
+                        "scheduling_failure"
+                    } else {
+                        "stale"
+                    };
+                    ConnectionStatus {
+                        server_running: true,
+                        after_effects_process_detected: process,
+                        bridge_connected: false,
+                        bridge_responsive: false,
+                        status: status.into(),
+                        heartbeat_age_ms: Some(age),
+                        runtime_generation: Some(hb.runtime_generation.clone()),
+                        detail: format!(
+                            "Heartbeat is stale; lifecycle={lifecycle}, callbacks={:?}, last_callback_at={:?}, last_publication_at={:?}, failure_reason={:?}. Treat interrupted work as outcome_unknown; do not replay it.",
+                            hb.callback_count, hb.last_callback_at, hb.last_successful_publication_at, hb.failure_reason
+                        ),
+                        runtime_status: hb.runtime_status,
+                        callback_count: hb.callback_count,
+                        last_callback_at: hb.last_callback_at,
+                        last_successful_publication_at: hb.last_successful_publication_at,
+                        failure_reason: hb.failure_reason,
+                        scheduler_interval_ms: hb.scheduler_interval_ms,
+                    }
                 }
-                .into(),
-                heartbeat_age_ms: None,
-                runtime_generation: None,
-                detail: if process {
-                    "AfterFX.exe is running, but no fresh heartbeat is available. Treat interrupted work as outcome_unknown; do not replay it."
-                } else {
-                    "AfterFX.exe is not running and no fresh heartbeat is available."
-                }
-                .into(),
+                None => ConnectionStatus {
+                    server_running: true,
+                    after_effects_process_detected: process,
+                    bridge_connected: false,
+                    bridge_responsive: false,
+                    status: if process { "connecting" } else { "disconnected" }.into(),
+                    heartbeat_age_ms: None,
+                    runtime_generation: None,
+                    detail: if process {
+                        "AfterFX.exe is running, but no heartbeat is available. Treat interrupted work as outcome_unknown; do not replay it."
+                    } else {
+                        "AfterFX.exe is not running and no heartbeat is available."
+                    }
+                    .into(),
+                    runtime_status: None,
+                    callback_count: None,
+                    last_callback_at: None,
+                    last_successful_publication_at: None,
+                    failure_reason: None,
+                    scheduler_interval_ms: None,
+                },
             },
         }
     }
@@ -1496,6 +1535,10 @@ mod tests {
             last_heartbeat_at: Some(now_ms()),
             scheduler_interval_ms: Some(250),
             heartbeat_interval_ms: Some(1000),
+            last_successful_publication_at: Some(now_ms()),
+            failure_reason: None,
+            scheduler_task_id: Some(1),
+            scheduler_registration_count: Some(1),
         };
         tokio::fs::write(
             bridge.heartbeat_path(),
@@ -1831,6 +1874,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_status_exposes_scheduler_evidence() {
+        let bridge = test_bridge("stale-status");
+        fresh_heartbeat(&bridge).await;
+        let mut heartbeat = bridge.heartbeat().await.unwrap();
+        heartbeat.timestamp = 0;
+        heartbeat.callback_count = Some(42);
+        heartbeat.runtime_status = Some("running".into());
+        heartbeat.failure_reason = Some("callback_exception:test".into());
+        tokio::fs::write(
+            bridge.heartbeat_path(),
+            serde_json::to_vec(&heartbeat).unwrap(),
+        )
+        .await
+        .unwrap();
+        let status = bridge.status().await;
+        assert_eq!(status.status, "scheduling_failure");
+        assert_eq!(status.callback_count, Some(42));
+        assert_eq!(
+            status.failure_reason.as_deref(),
+            Some("callback_exception:test")
+        );
+    }
+
+    #[tokio::test]
     async fn invalid_page_is_rejected_before_host_access() {
         let bridge = test_bridge("invalid-page");
         let result = bridge
@@ -1869,6 +1936,10 @@ mod tests {
             last_heartbeat_at: None,
             scheduler_interval_ms: None,
             heartbeat_interval_ms: None,
+            last_successful_publication_at: None,
+            failure_reason: None,
+            scheduler_task_id: None,
+            scheduler_registration_count: None,
         };
         let value = serde_json::to_value(heartbeat).unwrap();
         assert_eq!(value["timestamp"], 1_234);
@@ -2025,6 +2096,12 @@ mod tests {
             "runtime.status = \"degraded\"",
             "runtime.status=\"stopped\"",
             "app.cancelTask(existingRuntime.taskId)",
+            "lastSuccessfulPublicationAt",
+            "lastFailureReason",
+            "scheduler_registration_count",
+            "stale_runtime_cancel",
+            "callback_exception:",
+            "scheduling_exception:",
         ] {
             assert!(
                 source.contains(marker),
